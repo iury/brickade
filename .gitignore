@@ -1,0 +1,9 @@
+.zig-cache/
+zig-out/
+zig-pkg/
+.zig-global/
+*.o
+*.wasm
+node_modules/
+.playwright-mcp/
+.agents/

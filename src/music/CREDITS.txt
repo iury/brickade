@@ -1,0 +1,12 @@
+All music: Juhani Junkala (SubspaceAudio) — CC0 1.0 Universal (public domain).
+No attribution required; credit appreciated.
+
+title.ogg, level1.ogg, level2.ogg, level3.ogg, ending.ogg
+  from "5 Chiptunes (Action)" (a.k.a. Retro Game Music Pack)
+  https://opengameart.org/content/5-chiptunes-action
+
+boss.ogg
+  from "4 Chiptunes (Adventure)" (Chiptune Adventures), track "3. Boss Fight"
+  https://opengameart.org/content/4-chiptunes-adventure
+
+The OGG files are embedded into the binary at compile time (@embedFile).

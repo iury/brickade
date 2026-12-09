@@ -1,0 +1,54 @@
+{
+  "skills": {
+    "zig-build-system": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "4bbaeb3972a2a36d13b29f2bd343da7500d11013e5d8b078540eda6b3a232a34",
+      "skillPath": "skills/zig/zig-build-system/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "zig-cinterop": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "8d727ca5110152e34a24f55a21880e272c8ddf669dbfb0279a0d3fa3436d240b",
+      "skillPath": "skills/zig/zig-cinterop/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "zig-compiler": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "ea82b49b2e41cbeaf51f90b2340badd0ef86d6f7c25d986855b0a0c09b7e65cd",
+      "skillPath": "skills/zig/zig-compiler/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "zig-comptime": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "8ddc72df990388e912191144bb0af480cd3bb3a752fe2690def8533675008b62",
+      "skillPath": "skills/zig/zig-comptime/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "zig-cross": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "a9590dd689a9ae163d9b2302688f6c76fe017d1f96af8375865b5812c48e24ff",
+      "skillPath": "skills/zig/zig-cross/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "zig-debugging": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "a4602f887f09971c721402d30bfab2c4667b39c21b4a51fc585de46e2b4355b9",
+      "skillPath": "skills/zig/zig-debugging/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    },
+    "zig-testing": {
+      "commit": "92ded2dd7e5bd291ad798571dfca5b226b229a2c",
+      "computedHash": "af9bb2dabc8ca7d7390750893b82a1d11253817786b15bb6573883b898920081",
+      "skillPath": "skills/zig/zig-testing/SKILL.md",
+      "source": "mohitmishra786/low-level-dev-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
