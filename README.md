@@ -8,7 +8,7 @@ code — there are no image assets in the game.
 
 ![BRICKADE title screen](screenshot.png)
 
-- 5 stages plus a multi-phase boss fight
+- 5 stages: 4 handcrafted levels plus a multi-phase boss fight
 - 6 power-ups: expand, slow, laser, sticky, multiball, extra life
 - 4 brick types, including two-hit tough, indestructible steel and
   chain-detonating explosives
@@ -73,13 +73,13 @@ JSON-LD, sitemap) are pinned to `https://brickade.bitzero.com.br`.
 
 ## Controls
 
-| Action          | Keyboard            | Gamepad               | Touch                   |
-| --------------- | ------------------- | --------------------- | ----------------------- |
-| Move paddle     | ← / → or A / D      | Left stick or d-pad   | Drag                    |
-| Navigate menus  | ↑ / ↓ or W / S      | d-pad                 | Swipe                   |
-| Launch / confirm| Space, X or Enter   | Any face button       | Tap                     |
-| Pause           | P or Esc            | Start                 | ⏸ on-screen button      |
-| Fullscreen      | —                   | —                     | ⛶ on-screen button      |
+| Action          | Keyboard            | Gamepad               | Touch                        |
+| --------------- | ------------------- | --------------------- | ---------------------------- |
+| Move paddle     | ← / → or A / D      | Left stick or d-pad   | Hold ◀ ▶ on-screen tiles     |
+| Navigate menus  | ↑ / ↓ or W / S      | d-pad                 | Tap tiles and buttons        |
+| Launch / confirm| Space, X or Enter   | Any face button       | Tap anywhere off the buttons |
+| Pause           | P or Esc            | Start                 | ⏸ on-screen button           |
+| Fullscreen      | —                   | —                     | ⛶ on-screen button           |
 
 ## How it is organized
 
@@ -88,6 +88,9 @@ JSON-LD, sitemap) are pinned to `https://brickade.bitzero.com.br`.
 - `src/levels.zig` — stage layouts
 - `src/physics.zig` — ball / paddle / brick collision math
 - `src/render.zig` — all drawing: procedural pixels, starfield, HUD
+- `src/touchui.zig` — touch UI layout and hit-testing: on-screen button and
+  movement-tile rects (the single source of truth shared by render and
+  input), per-touchpoint tracking, tap/hold resolution (pure, unit-tested)
 - `src/audio.zig`, `src/audio_synth.zig` — music playback and procedural
   SFX synthesis
 - `src/main.zig` — window, input wiring, main loop

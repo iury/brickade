@@ -16,7 +16,9 @@ export default function Bestiary() {
             <span className={`brick-tile ${brick.variant ?? ""}`} />
             <h3>{brick.name}</h3>
             <p>{brick.behavior}</p>
-            <span className="chip accent">{brick.points} pts</span>
+            <span className="chip accent">
+              {brick.points > 0 ? `${brick.points} pts` : "no points"}
+            </span>
           </article>
         ))}
       </div>

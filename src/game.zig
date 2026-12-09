@@ -168,7 +168,11 @@ pub const Input = struct {
     moveY: f32 = 0, // menu navigation: title rows and the pause menu options
     action: bool = false,
     pause: bool = false,
-    touchTargetX: ?f32 = null, // touch drag: world X the paddle should chase
+    // Touch UI selections, one-shot: main.zig sets these on the frame a tile
+    // or button is tapped (see touchui.zig). Keyboard/gamepad never set them.
+    selectDifficulty: ?u8 = null, // title: tap difficulty tile (0=easy..2=hard)
+    selectStage: ?u8 = null, // title: tap stage tile (0-based)
+    pickPause: ?u8 = null, // pause menu: 0 = CONTINUE, 1 = QUIT
 };
 
 pub const Phase = enum { title, playing, paused, levelClear, gameOver, victory };
@@ -346,8 +350,28 @@ pub const Game = struct {
 
         switch (self.phase) {
             .title => {
-                // up/down toggles the menu row (wrap); left/right changes the
-                // active row's option (clamped at both ends).
+                // Touch: tapping a tile selects its value directly (no row
+                // cursor on touch — the tiles ARE the menu).
+                if (input.selectDifficulty) |d| {
+                    const next: Difficulty = switch (d) {
+                        0 => .easy,
+                        1 => .normal,
+                        2 => .hard,
+                        else => self.difficulty,
+                    };
+                    if (next != self.difficulty) {
+                        self.difficulty = next;
+                        self.emit(.menuMove);
+                    }
+                }
+                if (input.selectStage) |s| {
+                    if (s < levels.LEVEL_COUNT and s != self.stage) {
+                        self.stage = s;
+                        self.emit(.menuMove);
+                    }
+                }
+                // Keyboard/gamepad: up/down toggles the menu row (wrap);
+                // left/right changes the active row's option (clamped).
                 if (moveYEdge) {
                     self.menuRow = 1 - self.menuRow;
                     self.emit(.menuMove);
@@ -403,6 +427,17 @@ pub const Game = struct {
                     }
                 }
                 if (pauseEdge) self.phase = .playing;
+                // Touch: the CONTINUE / QUIT buttons execute directly. Handled
+                // last so an explicit button tap wins over a same-frame pause
+                // toggle (two thumbs can land on both at once).
+                if (input.pickPause) |p| {
+                    if (p == 0) {
+                        self.phase = .playing;
+                    } else {
+                        self.highScore = @max(self.highScore, self.score);
+                        self.phase = .title;
+                    }
+                }
             },
             .levelClear => {
                 if (actionEdge) self.startLevel(self.levelIndex + 1);
@@ -544,13 +579,7 @@ pub const Game = struct {
 
         const pr = self.paddleRect();
         if (self.paddleStunTimer <= 0) {
-            var dir = input.moveDir;
-            if (input.touchTargetX) |tx| {
-                // Touch drag: chase the finger's world X (paddle centered
-                // under it) at normal paddle speed, proportional so a nearby
-                // finger nudges instead of yanking.
-                dir = std.math.clamp((tx - pr.w / 2 - self.paddleX) / 40.0, -1, 1);
-            }
+            const dir = input.moveDir;
             const oldX = self.paddleX;
             self.paddleX = std.math.clamp(self.paddleX + dir * PaddleSpeed * dt, 0, WorldW - pr.w);
             // Remember which way the paddle actually moved: releases fire
@@ -1232,22 +1261,46 @@ test "paddle moves and clamps to the world" {
     try testing.expect(g.paddleX >= -0.01);
 }
 
-test "touch target chases the paddle toward the finger" {
+test "touch title: selectDifficulty picks the difficulty directly" {
+    var g = Game.init(1);
+    try testing.expectEqual(Difficulty.normal, g.difficulty);
+    g.update(0.016, .{ .selectDifficulty = 2 });
+    try testing.expectEqual(Difficulty.hard, g.difficulty);
+    try testing.expect(hasEvent(&g, .menuMove));
+    // Out-of-range index is ignored (no panic, no change).
+    g.eventCount = 0;
+    g.update(0.016, .{ .selectDifficulty = 9 });
+    try testing.expectEqual(Difficulty.hard, g.difficulty);
+    try testing.expect(!hasEvent(&g, .menuMove));
+}
+
+test "touch title: selectStage picks the stage, clamped to level count" {
+    var g = Game.init(1);
+    try testing.expectEqual(@as(usize, 0), g.stage);
+    g.update(0.016, .{ .selectStage = 3 });
+    try testing.expectEqual(@as(usize, 3), g.stage);
+    try testing.expect(hasEvent(&g, .menuMove));
+    // Beyond the last level: ignored.
+    g.eventCount = 0;
+    g.update(0.016, .{ .selectStage = 99 });
+    try testing.expectEqual(@as(usize, 3), g.stage);
+    try testing.expect(!hasEvent(&g, .menuMove));
+}
+
+test "touch pause: pickPause 0 resumes, 1 quits to title" {
     var g = startedGame(1, .normal);
-    const startX = g.paddleX;
-    // Finger far right: the paddle should drift right over several frames.
-    var i: usize = 0;
-    while (i < 30) : (i += 1) g.update(0.016, .{ .touchTargetX = WorldW });
-    try testing.expect(g.paddleX > startX);
-    // Finger far left: it should come back the other way.
-    i = 0;
-    while (i < 60) : (i += 1) g.update(0.016, .{ .touchTargetX = 0 });
-    try testing.expect(g.paddleX < startX);
-    // A finger right under the paddle center is a no-op (no jitter drift).
-    const held = g.paddleX;
-    i = 0;
-    while (i < 10) : (i += 1) g.update(0.016, .{ .touchTargetX = held + PaddleW / 2 });
-    try testing.expect(@abs(g.paddleX - held) < 1.0);
+    g.phase = .paused;
+    g.score = 500;
+    g.highScore = 0;
+    g.update(0.016, .{ .pickPause = 0 });
+    try testing.expectEqual(Phase.playing, g.phase);
+
+    g.phase = .paused;
+    g.score = 900;
+    g.highScore = 100;
+    g.update(0.016, .{ .pickPause = 1 });
+    try testing.expectEqual(Phase.title, g.phase);
+    try testing.expectEqual(@as(i64, 900), g.highScore); // quit banks the score
 }
 
 test "ball bounces off the paddle and resets combo" {

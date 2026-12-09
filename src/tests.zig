@@ -6,4 +6,5 @@ test {
     _ = @import("levels.zig");
     _ = @import("game.zig");
     _ = @import("audio_synth.zig");
+    _ = @import("touchui.zig");
 }

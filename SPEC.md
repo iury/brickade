@@ -28,6 +28,7 @@ over that tested core.
 | `src/game.zig`      | Game state, update, scoring, power-ups, boss, events         | no      |
 | `src/physics.zig`   | Vectors, rects, ball stepping, collision, reflection         | no      |
 | `src/levels.zig`    | ASCII level definitions + parser                             | no      |
+| `src/touchui.zig`  | Touch UI: layout rects (single source of truth for render + hit-testing), per-touchpoint tracking, tap/hold resolution | no |
 | `src/audio_synth.zig` | Procedural SFX DSP                                         | no      |
 | `src/tests.zig`     | Test root (imports all pure modules; `zig build test`)       | no      |
 
@@ -45,7 +46,7 @@ over that tested core.
 - Ball speed cap: **600 px/s**. Speed-up: **+8% per 10 bricks destroyed** (capped).
   Per-level base speed: `difficulty.base × (1 + 0.08 × (level − 1))`.
 
-## Difficulties (selected on title screen with ←/→ + Enter)
+## Difficulties (selected on the title screen; see Input for per-device controls)
 
 |            | Lives | Base ball speed | Boss HP | Capsule drop |
 |------------|-------|-----------------|---------|--------------|
@@ -137,12 +138,30 @@ Gamepad (first connected; analog deadzone 0.2, d-pad = full speed):
 - **Any of the four face buttons**: contextual action (launch / release)
 - Start: pause. Any button on title: confirm.
 
+Touch (mobile; the touch UI appears once touch input is seen):
+- **Hold ◀ / ▶** tiles (bottom corners, playing only): move the paddle; both
+  held = stop. Sliding off a tile releases it.
+- Title: tap a difficulty or stage tile to select it directly; the wide
+  **START** button begins the run (dead space does nothing).
+- Pause: tap **CONTINUE** / **QUIT** buttons (dead space does nothing).
+- **Tap anywhere off the buttons**: launch ball / release sticky while
+  playing; confirm on level-clear / game-over / victory screens.
+- ⏸ button: pause toggle. ⛶ button (wasm builds): fullscreen toggle.
+- A tap is a quick release (≤0.35 s, ≤50 px travel) on free space; touches
+  on movement tiles and buttons never double-fire as taps. Multi-touch is
+  supported: one thumb can hold a movement tile while another taps to launch.
+- main.zig feeds the tracker **every frame, including frames with no
+  touches**: a slot is freed only on an observed release, and browsers reuse
+  touch ids, so a skipped empty frame would make the next tap look like the
+  same finger still held and never fire.
+
 ## Game states
 
 `Title (stage + difficulty select + high score) → Playing → LevelClear (tally: clear
 points + time bonus) → next level … → Victory | GameOver → Title`. Pause overlays
 Playing with a CONTINUE / QUIT menu (up/down selects, action confirms, the pause
-key always resumes); QUIT returns to the title and commits the session high
+key always resumes; on touch, tap the CONTINUE / QUIT buttons); QUIT returns to
+the title and commits the session high
 score. Starting from the title begins a fresh run (score 0, full lives for the
 difficulty) at the selected stage; the stage pick persists across title visits.
 On game over the paddle is not drawn (the ball-loss explosion takes its place);

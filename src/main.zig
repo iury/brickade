@@ -9,6 +9,7 @@ const render = @import("render.zig");
 const audio_mod = @import("audio.zig");
 const synth = @import("audio_synth.zig");
 const gamepad = @import("gamepad.zig");
+const touchui = @import("touchui.zig");
 
 const isWasm = builtin.target.os.tag == .emscripten;
 
@@ -18,18 +19,6 @@ const isWasm = builtin.target.os.tag == .emscripten;
 /// (orientation auto-fullscreen, wake-lock re-acquire) at startup.
 extern fn bd_init() void;
 extern fn bd_toggle_fullscreen() void;
-
-/// True when world point `w` lies inside rect `r`.
-fn inRect(w: gmod.Vec2, r: rl.Rectangle) bool {
-    return w.x >= r.x and w.x <= r.x + r.width and
-        w.y >= r.y and w.y <= r.y + r.height;
-}
-
-/// True when world point `w` lies inside `r` grown by `pad` on every side.
-fn inRectPadded(w: gmod.Vec2, r: rl.Rectangle, pad: f32) bool {
-    return w.x >= r.x - pad and w.x <= r.x + r.width + pad and
-        w.y >= r.y - pad and w.y <= r.y + r.height + pad;
-}
 
 pub fn main() anyerror!void {
     rl.initWindow(800, 600, "BRICKADE");
@@ -58,18 +47,10 @@ pub fn main() anyerror!void {
     var gpMenuX: [4]i8 = .{ 0, 0, 0, 0 };
     var gpMenuY: [4]i8 = .{ 0, 0, 0, 0 };
 
-    // Touch state (mobile controls): drag steers, tap acts, swipe navigates.
-    var touchDown = false;
-    var touchIsPause = false;
-    var touchIsFullscreen = false;
-    var touchInStrip = false; // near-miss on a drawn button: consume, don't act
-    var touchStartT: f64 = 0;
-    var touchStartX: f32 = 0;
-    var touchStartY: f32 = 0;
-    var lastTouchX: f32 = 0;
-    var lastTouchY: f32 = 0;
-    var swipeAnchorX: f32 = 0;
-    var swipeAnchorY: f32 = 0;
+    // Touch state (mobile controls): the tracker resolves every touch point
+    // against the current screen layout (touchui.zig) and turns the stream
+    // into per-frame FrameInput. It holds all tap/hold bookkeeping itself.
+    var touchTracker = touchui.Tracker{};
 
     while (!rl.windowShouldClose()) {
         const dt = @min(rl.getFrameTime(), 1.0 / 20.0);
@@ -136,99 +117,45 @@ pub fn main() anyerror!void {
             if (rl.isGamepadButtonPressed(gp, .middle_right)) input.pause = true;
         }
 
-        // Touch (mobile): drag anywhere to steer the paddle, tap for the
-        // contextual action, swipe for menu navigation. Only the first touch
-        // point is used; extra fingers are ignored. The on-screen pause
-        // button takes priority over drag/tap when the press starts on it.
+        // Touch (mobile): hold-to-steer movement overlay plus tappable menus.
+        // Every touch point is resolved against the current screen's layout
+        // (touchui.zig is the single source of truth for all rects); the
+        // tracker turns the stream into FrameInput, folded into the game
+        // Input below. Multi-touch safe: one thumb can hold a movement tile
+        // while another taps to launch.
         const nTouch = rl.getTouchPointCount();
-        if (nTouch > 0) {
-            rd.touchActive = true;
-            const tx: f32 = @floatFromInt(rl.getTouchX());
-            const ty: f32 = @floatFromInt(rl.getTouchY());
-            if (!touchDown) {
-                touchDown = true;
-                touchStartT = rl.getTime();
-                touchStartX = tx;
-                touchStartY = ty;
-                swipeAnchorX = tx;
-                swipeAnchorY = ty;
-                touchIsPause = false;
-                touchIsFullscreen = false;
-                touchInStrip = false;
-                const w = render.screenToWorld(tx, ty, rl.getScreenWidth(), rl.getScreenHeight());
-                // The pause button is only drawn while playing/paused, so only
-                // hit-test it there — on other screens that corner must stay
-                // available for the tap-to-confirm action.
-                const r = render.PauseButtonRect;
-                const pauseDrawn = g.phase == .playing or g.phase == .paused;
-                touchIsPause = pauseDrawn and inRect(w, r);
-                if (touchIsPause) input.pause = true;
-                // The fullscreen button is only drawn on non-playing screens,
-                // so only hit-test it there — during play that corner must
-                // stay available for paddle steering / the launch tap.
-                const fsDrawn = isWasm and g.phase != .playing;
-                if (fsDrawn) {
-                    const fr = render.FullscreenButtonRect;
-                    touchIsFullscreen = inRect(w, fr);
-                    if (touchIsFullscreen) {
-                        // requestFullscreen needs user activation; the touch
-                        // that just landed on the button still counts.
-                        bd_toggle_fullscreen();
-                    }
-                }
-                // Safety net: a press that starts on the drawn button strip —
-                // even a few pixels off the glyph — is consumed here, so it
-                // can never fall through to the contextual action (e.g. an
-                // unpause when the fullscreen button is missed). Dragging is
-                // left alone: only the release tap is gated.
-                const pad: f32 = 12;
-                if (pauseDrawn and inRectPadded(w, r, pad)) touchInStrip = true;
-                if (fsDrawn and inRectPadded(w, render.FullscreenButtonRect, pad)) touchInStrip = true;
-            }
-            lastTouchX = tx;
-            lastTouchY = ty;
-            if (!touchIsPause and !touchIsFullscreen) {
-                if (g.phase == .playing) {
-                    // Drag: the paddle chases the finger's world X.
-                    const w = render.screenToWorld(tx, ty, rl.getScreenWidth(), rl.getScreenHeight());
-                    input.touchTargetX = w.x;
-                } else {
-                    // Menus: every 40px of swipe travel fires one navigation
-                    // edge; the anchor resets so a long drag steps repeatedly.
-                    const dx = tx - swipeAnchorX;
-                    const dy = ty - swipeAnchorY;
-                    if (@abs(dy) >= @abs(dx)) {
-                        if (dy > 40) {
-                            input.moveY = 1;
-                            swipeAnchorY = ty;
-                        } else if (dy < -40) {
-                            input.moveY = -1;
-                            swipeAnchorY = ty;
-                        }
-                    } else {
-                        if (dx > 40) {
-                            input.moveDir = 1;
-                            swipeAnchorX = tx;
-                        } else if (dx < -40) {
-                            input.moveDir = -1;
-                            swipeAnchorX = tx;
-                        }
-                    }
-                }
-            }
-        } else if (touchDown) {
-            touchDown = false;
-            if (!touchIsPause and !touchIsFullscreen and !touchInStrip) {
-                // Tap: a quick release with almost no travel = the action.
-                const elapsed = rl.getTime() - touchStartT;
-                const dx = lastTouchX - touchStartX;
-                const dy = lastTouchY - touchStartY;
-                const thresh: f32 = 25; // screen px; generous for high-DPI thumbs
-                if (elapsed < 0.35 and dx * dx + dy * dy < thresh * thresh) {
-                    input.action = true;
-                }
-            }
+        if (nTouch > 0) rd.touchActive = true;
+        const screen: touchui.Screen = switch (g.phase) {
+            .title => .title,
+            .playing => .playing,
+            .paused => .paused,
+            .levelClear, .gameOver, .victory => .results,
+        };
+        var samples: [8]touchui.TouchSample = undefined; // MAX_TOUCH_POINTS
+        for (0..@intCast(nTouch)) |i| {
+            const idx: i32 = @intCast(i);
+            const tp = rl.getTouchPosition(idx);
+            samples[i] = .{
+                .id = rl.getTouchPointId(idx),
+                .world = render.screenToWorld(tp.x, tp.y, rl.getScreenWidth(), rl.getScreenHeight()),
+            };
         }
+        // Always feed the tracker — even with zero samples — so it sees every
+        // release and deactivates its slots. Skipping empty frames would leave
+        // a slot active, and a reused touch id would then look like the same
+        // finger still held: the next tap would never register as a fresh
+        // press (only the first tap of a session would fire).
+        const fi = touchTracker.update(samples[0..@intCast(nTouch)], screen, rl.getTime());
+        if (fi.moveDir != 0) input.moveDir = fi.moveDir;
+        rd.touchMoveLeft = fi.moveLeftHeld;
+        rd.touchMoveRight = fi.moveRightHeld;
+        // START reuses the contextual-action path (game.zig title phase).
+        if (fi.action or fi.startPressed) input.action = true;
+        if (fi.pause) input.pause = true;
+        if (fi.fullscreen and isWasm) bd_toggle_fullscreen();
+        input.selectDifficulty = fi.selectDifficulty;
+        input.selectStage = fi.selectStage;
+        input.pickPause = fi.pickPause;
 
         if (g.phase == .title and rl.isKeyPressed(.escape)) break;
 

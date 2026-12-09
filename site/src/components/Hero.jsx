@@ -124,8 +124,8 @@ export default function Hero() {
           </button>
           <p className="play-hint">Runs in your browser — no install, no download.</p>
           <p className="mobile-note">
-            Touch controls: drag anywhere to steer the paddle, tap to launch,
-            swipe for menus.
+            Touch controls: hold ◀ ▶ to steer, tap anywhere (off the buttons)
+            to launch. Menus are tap-driven.
           </p>
         </>
       )}

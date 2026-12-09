@@ -6,6 +6,7 @@ const builtin = @import("builtin");
 const rl = @import("raylib");
 const gmod = @import("game.zig");
 const levels = @import("levels.zig");
+const touchui = @import("touchui.zig");
 
 /// The fullscreen button needs the emscripten JS interop (web/fullscreen.js),
 /// so it only exists in wasm builds.
@@ -112,13 +113,11 @@ const Particle = struct {
 
 // ---------------------------------------------------------------- renderer
 
-/// Touch hit area of the on-screen pause button, in world coordinates.
-pub const PauseButtonRect = rl.Rectangle{ .x = 748, .y = 44, .width = 40, .height = 40 };
-
-/// Touch hit area of the on-screen fullscreen button, in world coordinates.
-/// Sits left of the pause button; only drawn on touch devices (wasm builds)
-/// on non-playing screens.
-pub const FullscreenButtonRect = rl.Rectangle{ .x = 700, .y = 44, .width = 40, .height = 40 };
+/// Convert a touchui layout rect (world coords) to a raylib rectangle. The
+/// touch layout lives in touchui.zig so hit areas and pixels share one source.
+fn toRl(r: touchui.Rect) rl.Rectangle {
+    return .{ .x = r.x, .y = r.y, .width = r.w, .height = r.h };
+}
 
 /// Scale that fits the 800x600 world into a screen of the given size.
 pub fn fitZoom(screenW: i32, screenH: i32) f32 {
@@ -155,7 +154,9 @@ pub const Renderer = struct {
     prevAlive: [levels.MAX_BRICKS]bool = undefined,
     prevLevel: usize = 0,
     prng: std.Random.DefaultPrng = undefined,
-    touchActive: bool = false, // set once touch input is seen (shows the pause button)
+    touchActive: bool = false, // set once touch input is seen (shows the touch UI)
+    touchMoveLeft: bool = false, // movement tile held (brightens the overlay)
+    touchMoveRight: bool = false,
 
     pub fn init() Renderer {
         var self = Renderer{ .prng = std.Random.DefaultPrng.init(0xC0FFEE) };
@@ -367,11 +368,13 @@ pub const Renderer = struct {
             },
         }
         self.drawParticles();
-        // On-screen pause button once touch input has been seen.
+        // Touch UI once touch input has been seen: the on-screen pause
+        // button, the fullscreen button (wasm, non-playing screens), and the
+        // hold-to-steer movement overlay during play.
         if (self.touchActive) {
             if (g.phase == .playing or g.phase == .paused) self.drawPauseButton();
-            // Fullscreen button: touch devices only, hidden during play.
             if (isWasm and g.phase != .playing) self.drawFullscreenButton();
+            if (g.phase == .playing) self.drawMoveOverlay();
         }
         rl.endMode2D();
 
@@ -390,7 +393,7 @@ pub const Renderer = struct {
 
     fn drawPauseButton(self: *const Renderer) void {
         _ = self;
-        const r = PauseButtonRect;
+        const r = toRl(touchui.pauseButton);
         rl.drawRectangleRounded(r, 0.25, 12, col.hudDim.fade(0.22));
         const cx = r.x + r.width / 2;
         const cy = r.y + r.height / 2;
@@ -405,7 +408,7 @@ pub const Renderer = struct {
     /// native or CSS path per platform.
     fn drawFullscreenButton(self: *const Renderer) void {
         _ = self;
-        const r = FullscreenButtonRect;
+        const r = toRl(touchui.fullscreenButton);
         rl.drawRectangleRounded(r, 0.25, 12, col.hudDim.fade(0.22));
         const dim = col.hudDim.fade(0.85);
         const pad: f32 = 9; // inset of the glyph from the tile edge
@@ -427,6 +430,44 @@ pub const Renderer = struct {
         // bottom-right corner
         rl.drawRectangle(@intFromFloat(x1 - arm), @intFromFloat(y1 - th), @intFromFloat(arm), @intFromFloat(th), dim);
         rl.drawRectangle(@intFromFloat(x1 - th), @intFromFloat(y1 - arm), @intFromFloat(th), @intFromFloat(arm), dim);
+    }
+
+    /// Hold-to-steer movement overlay: two dim tiles in the bottom corners
+    /// with triangle arrows, drawn only during play on touch devices. A held
+    /// tile brightens so the player gets press feedback.
+    fn drawMoveOverlay(self: *const Renderer) void {
+        self.drawMoveTile(touchui.moveLeft, self.touchMoveLeft, true);
+        self.drawMoveTile(touchui.moveRight, self.touchMoveRight, false);
+    }
+
+    fn drawMoveTile(self: *const Renderer, r: touchui.Rect, pressed: bool, isLeft: bool) void {
+        _ = self;
+        const rr = toRl(r);
+        // Same dim rounded tile as the pause button; brighter while held.
+        rl.drawRectangleRounded(rr, 0.22, 12, if (pressed) col.paddle.fade(0.45) else col.hudDim.fade(0.22));
+        if (pressed) rl.drawRectangleRoundedLines(rr, 0.22, 12, col.paddleHi.fade(0.85));
+        const glyph = if (pressed) col.ballCore else col.hudDim.fade(0.9);
+        const cx: f32 = r.x + r.w / 2;
+        const cy: f32 = r.y + r.h / 2;
+        const s: f32 = 16; // arrow half-height
+        // Solid triangle arrow (the default font has no reliable glyph).
+        // NOTE: raylib's DrawTriangle requires counter-clockwise winding;
+        // a clockwise triangle silently disappears (raylib 6.x QUADS path).
+        if (isLeft) {
+            rl.drawTriangle(
+                .{ .x = cx - s, .y = cy },
+                .{ .x = cx + s * 0.7, .y = cy + s },
+                .{ .x = cx + s * 0.7, .y = cy - s },
+                glyph,
+            );
+        } else {
+            rl.drawTriangle(
+                .{ .x = cx + s, .y = cy },
+                .{ .x = cx - s * 0.7, .y = cy - s },
+                .{ .x = cx - s * 0.7, .y = cy + s },
+                glyph,
+            );
+        }
     }
 
     fn drawStars(self: *const Renderer) void {
@@ -668,6 +709,12 @@ pub const Renderer = struct {
         rl.drawText(title, lx + 4, 144, 64, col.bossDark);
         rl.drawText(title, lx, 140, 64, col.gold);
         rl.drawText(title, lx, 140, 64, col.ballCore.fade(0.15 + 0.1 * @sin(t * 3)));
+        // Touch devices get a purpose-built layout: tappable difficulty and
+        // stage tiles plus a wide START button (no row cursor, no stepper).
+        if (self.touchActive) {
+            self.drawTitleTouch(g);
+            return;
+        }
         // difficulty selector: three slots centered on the screen center, so
         // the widest option (NORMAL) sits exactly centered when selected.
         const names = [3][:0]const u8{ "EASY", "NORMAL", "HARD" };
@@ -699,6 +746,56 @@ pub const Renderer = struct {
         var buf: [32]u8 = undefined;
         const his = fmtZ(&buf, "{d}", .{g.highScore});
         rl.drawText(his, @divTrunc(800 - rl.measureText(his, 24), 2), 518, 24, col.gold);
+    }
+
+    /// Touch title layout: labels above tappable difficulty and stage tiles,
+    /// a wide START button (the only way to begin a run on touch — tapping
+    /// dead space does nothing), and the hi-score kept small at the bottom.
+    fn drawTitleTouch(self: *const Renderer, g: *const Game) void {
+        const diffNames = [3][:0]const u8{ "EASY", "NORMAL", "HARD" };
+        const stageNames = [5][:0]const u8{ "1", "2", "3", "4", "5" };
+
+        const dl = "DIFFICULTY";
+        rl.drawText(dl, @divTrunc(800 - rl.measureText(dl, 20), 2), 236, 20, col.hud);
+        for (touchui.difficultyTiles, diffNames, 0..) |r, name, i| {
+            self.drawTouchTile(toRl(r), name, 22, i == @backingInt(g.difficulty));
+        }
+
+        const sl = "STAGE";
+        rl.drawText(sl, @divTrunc(800 - rl.measureText(sl, 20), 2), 348, 20, col.hud);
+        for (touchui.stageTiles, stageNames, 0..) |r, name, i| {
+            self.drawTouchTile(toRl(r), name, 26, i == g.stage);
+        }
+
+        self.drawTouchButton(toRl(touchui.startButton), "START", col.gold);
+
+        var buf: [32]u8 = undefined;
+        const hi = fmtZ(&buf, "HI-SCORE {d}", .{g.highScore});
+        rl.drawText(hi, @divTrunc(800 - rl.measureText(hi, 16), 2), 546, 16, col.hudDim);
+    }
+
+    /// One tappable title tile: dim rounded tile, gold highlight when selected.
+    fn drawTouchTile(self: *const Renderer, r: rl.Rectangle, label: [:0]const u8, fontSize: i32, selected: bool) void {
+        _ = self;
+        rl.drawRectangleRounded(r, 0.2, 10, if (selected) col.gold.fade(0.22) else col.hudDim.fade(0.16));
+        if (selected) rl.drawRectangleRoundedLines(r, 0.2, 10, col.gold.fade(0.9));
+        const tw: f32 = @floatFromInt(rl.measureText(label, fontSize));
+        const tx = r.x + (r.width - tw) / 2;
+        const ty = r.y + (r.height - @as(f32, @floatFromInt(fontSize))) / 2;
+        rl.drawText(label, fi(tx), fi(ty), fontSize, if (selected) col.gold else col.hud);
+    }
+
+    /// One big tappable button (START / CONTINUE / QUIT): accent-tinted tile
+    /// with a border and a centered label.
+    fn drawTouchButton(self: *const Renderer, r: rl.Rectangle, label: [:0]const u8, accent: rl.Color) void {
+        _ = self;
+        rl.drawRectangleRounded(r, 0.18, 12, accent.fade(0.2));
+        rl.drawRectangleRoundedLines(r, 0.18, 12, accent.fade(0.85));
+        const fontSize: i32 = 28;
+        const tw: f32 = @floatFromInt(rl.measureText(label, fontSize));
+        const tx = r.x + (r.width - tw) / 2;
+        const ty = r.y + (r.height - @as(f32, @floatFromInt(fontSize))) / 2;
+        rl.drawText(label, fi(tx), fi(ty), fontSize, col.ballCore);
     }
 
     /// One selector slot. On the active row the selected option gets flashing
@@ -741,6 +838,12 @@ pub const Renderer = struct {
                 rl.drawRectangle(0, 0, 800, 600, col.bgTop.fade(0.6));
                 const p = "PAUSED";
                 rl.drawText(p, @divTrunc(800 - rl.measureText(p, 48), 2), 220, 48, col.ballCore);
+                if (self.touchActive) {
+                    // Touch: two big buttons, one tap each.
+                    self.drawTouchButton(toRl(touchui.continueButton), "CONTINUE", col.paddle);
+                    self.drawTouchButton(toRl(touchui.quitButton), "QUIT", col.laser);
+                    return;
+                }
                 // same selector language as the title menu: flashing arrows on
                 // the highlighted option, dimmed text on the other.
                 const names = [2][:0]const u8{ "CONTINUE", "QUIT" };
