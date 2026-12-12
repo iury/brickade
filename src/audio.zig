@@ -6,7 +6,7 @@ const rl = @import("raylib");
 const synth = @import("audio_synth.zig");
 const gmod = @import("game.zig");
 
-const MaxSfxSamples: usize = 22050; // > 0.9s at 22050 Hz, covers every effect
+const MaxSfxSamples: usize = 56000; // > 2.5s at 22050 Hz, covers the sustained dive
 const MusicVolume: f32 = 0.5; // music sits under the SFX
 
 /// CC0 tracks by Juhani Junkala (see src/music/CREDITS.txt), embedded at
@@ -29,6 +29,7 @@ pub const Audio = struct {
     track: gmod.Track = .title,
     musicOk: bool = false,
     paused: bool = false,
+    pitch: f32 = 1.0,
 
     pub fn init() Audio {
         var sfxBuf: [MaxSfxSamples]i16 = undefined;
@@ -63,6 +64,7 @@ pub const Audio = struct {
             return;
         };
         rl.setMusicVolume(self.music, MusicVolume);
+        rl.setMusicPitch(self.music, self.pitch); // a fresh stream starts at 1.0
         rl.playMusicStream(self.music);
         self.musicOk = true;
         self.paused = false; // a freshly loaded track always starts unpaused
@@ -77,8 +79,32 @@ pub const Audio = struct {
         rl.playSound(self.sfx[@backingInt(kind)]);
     }
 
+    /// Cut a sustained sound short (the dive rush, stopped once its fade-out
+    /// completes when the dive ends). A no-op when the sound is not playing.
+    pub fn stopSfx(self: *const Audio, kind: synth.SfxKind) void {
+        rl.stopSound(self.sfx[@backingInt(kind)]);
+    }
+
+    /// Set a sound's volume (0..1). The dive rush fades to mute through this
+    /// when the dive ends.
+    pub fn setSfxVolume(self: *const Audio, kind: synth.SfxKind, v: f32) void {
+        rl.setSoundVolume(self.sfx[@backingInt(kind)], v);
+    }
+
     pub fn setTrack(self: *Audio, track: gmod.Track) void {
         if (self.track != track) self.loadTrack(track);
+    }
+
+    /// Music pitch target (the fireball effect raises it). The actual pitch
+    /// eases toward the target over synth.PitchRampDuration instead of
+    /// snapping, so it is safe to call every frame. loadTrack re-applies the
+    /// current (possibly mid-ramp) pitch after a track change.
+    pub fn setPitch(self: *Audio, target: f32, dt: f32) void {
+        if (!self.musicOk) return;
+        const next = synth.rampStep(self.pitch, target, dt, synth.pitchRampRate());
+        if (next == self.pitch) return;
+        self.pitch = next;
+        rl.setMusicPitch(self.music, next);
     }
 
     /// Pause/resume the music stream (game pause). Idempotent: only acts on

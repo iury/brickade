@@ -1,6 +1,7 @@
-// BRICKADE mobile fullscreen interop — linked into the wasm build via
-// emcc --js-library (see build.zig). Exposes a tiny API to Zig for the
-// in-game fullscreen button; all platform behaviour lives here.
+// BRICKADE mobile interop — linked into the wasm build via emcc
+// --js-library (see build.zig). Two jobs: the in-game fullscreen button
+// (all platform behaviour lives here) and the save-data shim (the M6
+// persistence backend: one JSON string in localStorage).
 //
 // One button, platform-appropriate behaviour:
 //   - Native Fullscreen API available (Android Chrome, iPadOS, desktop):
@@ -60,6 +61,26 @@ mergeInto(LibraryManager.library, {
         __bdToggle();
     },
     bd_toggle_fullscreen__deps: ['$__bdInit', '$__bdToggle'],
+
+    // ------------------------------------------------------------ save
+    // Persistence shim (plan M6): the whole save file as one JSON string
+    // under the "brickade-save" key. Private-mode browsers throw on
+    // access; swallow it and let the game run on fresh defaults.
+
+    bd_save_load: function () {
+        try {
+            return window.localStorage.getItem('brickade-save');
+        } catch (e) {
+            return null;
+        }
+    },
+
+    bd_save_store: function (ptr) {
+        try {
+            window.localStorage.setItem('brickade-save', UTF8ToString(ptr));
+        } catch (e) {}
+    },
+    bd_save_store__deps: ['$UTF8ToString'],
 
     // ------------------------------------------------------------ helpers
 

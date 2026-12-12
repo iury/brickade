@@ -8,11 +8,13 @@ code — there are no image assets in the game.
 
 ![BRICKADE title screen](screenshot.png)
 
-- 5 stages: 4 handcrafted levels plus a multi-phase boss fight
-- 6 power-ups: expand, slow, laser, sticky, multiball, extra life
-- 4 brick types, including two-hit tough, indestructible steel and
-  chain-detonating explosives
+- 16 levels: 12 handcrafted stages plus four stacked boss fights
+  (stages 4, 8, 12 and 16)
+- 12 power-ups: seven good, four curses and a gamble
+- 7 brick types, including two-hit tough, indestructible steel,
+  chain-detonating explosives, sliding movers, gift bricks and bumpers
 - Difficulty select (Easy / Normal / Hard) scales power-up drop rates
+- Medals, high scores and stage select, persisted across sessions
 - Procedurally synthesized sound effects; CC0 chiptune soundtrack
 - Keyboard, gamepad and touch support
 
@@ -86,6 +88,7 @@ JSON-LD, sitemap) are pinned to `https://brickade.bitzero.com.br`.
 - `src/game.zig` — pure game logic (no raylib): state machine, scoring,
   power-ups, boss phases
 - `src/levels.zig` — stage layouts
+- `src/save.zig` — persistence model: medals, high score, JSON codec
 - `src/physics.zig` — ball / paddle / brick collision math
 - `src/render.zig` — all drawing: procedural pixels, starfield, HUD
 - `src/touchui.zig` — touch UI layout and hit-testing: on-screen button and

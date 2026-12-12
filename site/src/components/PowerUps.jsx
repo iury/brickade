@@ -8,7 +8,7 @@ export default function PowerUps() {
       eyebrow="03 · arsenal"
       title="Power-Ups"
       accent="#ffd028"
-      lede="Six capsules fall from the bricks. Catch one with the paddle and it changes the run — for better or, in the boss's case, for worse."
+      lede="Twelve capsules fall from the bricks — seven good, four curses and a gamble, listed from best to worst. Catch one with the paddle and it changes the run, for better or worse."
     >
       <div className="card-grid">
         {POWERUPS.map((pu) => (

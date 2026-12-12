@@ -7,8 +7,9 @@ const STEPS = [
     single one.
   </>,
   <>
-    <strong>Break every brick.</strong> Clear all five stages to win. The last
-    stage is a boss that moves, shoots back, and gets angrier below half health.
+    <strong>Break every brick.</strong> Clear all sixteen stages to win. Four
+    bosses wait at stages 4, 8, 12 and 16 — each fight stacks a new trick on
+    the last, and every boss gets angrier below half health.
   </>,
   <>
     <strong>Catch the capsules.</strong> Destroyed bricks sometimes drop a

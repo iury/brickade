@@ -102,7 +102,7 @@ export default function Hero() {
 
       <h1 className="hero-title">BRICKADE</h1>
       <p className="hero-tag">
-        A full-retro breakout. Five stages, six power-ups — every pixel drawn
+        A full-retro breakout. Sixteen stages, twelve power-ups — every pixel drawn
         in code.
       </p>
 

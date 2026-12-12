@@ -8,7 +8,7 @@ export default function Bestiary() {
       eyebrow="04 · field guide"
       title="Brick Bestiary"
       accent="#ff7020"
-      lede="Four kinds of brick stand between you and the boss. Two of them lie to you."
+      lede="Seven kinds of brick stand between you and the boss. Some crack, some slide, some blow — one always pays out, and one always bounces back."
     >
       <div className="card-grid">
         {BRICKS.map((brick) => (

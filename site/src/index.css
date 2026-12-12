@@ -584,6 +584,74 @@ kbd {
   }
 }
 
+.brick-tile.moving {
+  animation: slide 1.8s ease-in-out infinite;
+}
+
+@keyframes slide {
+  0%,
+  100% {
+    transform: translateX(-4px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+}
+
+/* Gift: a red ribbon cross reads as a wrapped present on the pale-gold tile. */
+.brick-tile.gift::before,
+.brick-tile.gift::after {
+  content: "";
+  position: absolute;
+  background: #e04a3c;
+  border-radius: 2px;
+}
+
+.brick-tile.gift::before {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 7px;
+  transform: translateX(-50%);
+}
+
+.brick-tile.gift::after {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 7px;
+  transform: translateY(-50%);
+}
+
+/* Bumper: a glowing ring pulses at the tile's centre — the ball bounces
+   back off it with a speed kick. */
+.brick-tile.bumper::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--accent) 80%, transparent),
+    inset 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent);
+  animation: bumperPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes bumperPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
 /* credits */
 
 .track-row {
@@ -708,6 +776,7 @@ a {
   .hero-title,
   .ball-deco,
   .brick-tile.explosive,
+  .brick-tile.bumper::before,
   .game-loading {
     animation: none;
   }

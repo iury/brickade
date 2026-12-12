@@ -38,11 +38,13 @@ const col = struct {
     const ballCore = c(0xffffff);
     const ballGlow = c(0x7fd4ff);
     const trailSlow = c(0x5a7fff);
+    const trailFire = c(0xff8a3c);
     const laser = c(0xff4040);
     const projectile = c(0xffa020);
     const hud = c(0xf2f2ff);
     const hudDim = c(0x8a8ab0);
     const gold = c(0xffd028);
+    const bumper = c(0xff2d95);
     const bossBody = c(0x9a54e6);
     const bossBody2 = c(0xe6405a);
     const bossDark = c(0x4a2470);
@@ -68,9 +70,19 @@ fn powerColor(p: gmod.PowerUp) rl.Color {
         .sticky => c(0x5aff8a),
         .multiball => c(0xffd028),
         .life => c(0xff6ad0),
+        .fireball => c(0xff8a3c),
+        // curses: dark shades of one family, each distinguishable
+        .inverted => c(0xc23b4a),
+        .overdrive => c(0xb85a28),
+        .paddleShrink => c(0x9a3a68),
+        .chaos => c(0x9a3a7a),
+        .gamble => c(0xc06aff),
     };
 }
 
+/// Capsule letters for the kinds that draw letters. Curses draw skulls
+/// (drawSkull) and the HUD bars pass their own letters, so curses never
+/// reach this function.
 fn powerLetter(p: gmod.PowerUp) [:0]const u8 {
     return switch (p) {
         .expand => "E",
@@ -79,6 +91,9 @@ fn powerLetter(p: gmod.PowerUp) [:0]const u8 {
         .sticky => "B",
         .multiball => "M",
         .life => "1",
+        .fireball => "F",
+        .gamble => "?",
+        else => unreachable,
     };
 }
 
@@ -86,8 +101,75 @@ fn fi(v: f32) i32 {
     return @intFromFloat(v);
 }
 
+/// Small skull icon for curse capsules ("dark-red skull pill", plan M1).
+fn drawSkull(cx: f32, cy: f32) void {
+    const bone = col.ballCore;
+    rl.drawCircleV(.{ .x = cx, .y = cy - 1 }, 4.5, bone);
+    rl.drawRectangleV(.{ .x = cx - 3, .y = cy + 1.5 }, .{ .x = 6, .y = 4 }, bone);
+    const eye = col.bgTop;
+    rl.drawCircleV(.{ .x = cx - 1.9, .y = cy - 1.5 }, 1.3, eye);
+    rl.drawCircleV(.{ .x = cx + 1.9, .y = cy - 1.5 }, 1.3, eye);
+}
+
 fn toVec(v: Vec2) rl.Vector2 {
     return .{ .x = v.x, .y = v.y };
+}
+
+/// The rect boss-hit effects should burst at: the live boss, or the first
+/// living mini once the splitter has divided.
+fn bossTargetRect(g: *const Game) gmod.Rect {
+    if (g.boss.active) return g.boss.rect;
+    for (g.minis[0..g.miniCount]) |m| {
+        if (m.alive) return m.rect;
+    }
+    return g.boss.rect;
+}
+
+/// A soft beam of light: quad segments from (ax, ay) along (dx, dy) for `len`
+/// pixels and `width` wide, fading from alpha0 to alpha1. The dive trail uses
+/// it, rotated to the locked dive direction.
+fn drawBeam(
+    ax: f32,
+    ay: f32,
+    dx: f32,
+    dy: f32,
+    len: f32,
+    width: f32,
+    beamCol: rl.Color,
+    alpha0: f32,
+    alpha1: f32,
+) void {
+    const l = @max(0.001, @sqrt(dx * dx + dy * dy));
+    const ux = dx / l;
+    const uy = dy / l;
+    const hw = width / 2;
+    const px = -uy * hw; // perpendicular half-width
+    const py = ux * hw;
+    const steps: f32 = 6;
+    var i: f32 = 0;
+    while (i < steps) : (i += 1) {
+        const t0 = i / steps;
+        const t1 = (i + 1) / steps;
+        const a = alpha0 + (alpha1 - alpha0) * (t0 + t1) / 2;
+        const x0 = ax + ux * len * t0;
+        const y0 = ay + uy * len * t0;
+        const x1 = ax + ux * len * t1;
+        const y1 = ay + uy * len * t1;
+        const segCol = beamCol.fade(a);
+        // Counter-clockwise vertex order: raylib culls clockwise triangles.
+        rl.drawTriangle(
+            .{ .x = x0 + px, .y = y0 + py },
+            .{ .x = x1 + px, .y = y1 + py },
+            .{ .x = x0 - px, .y = y0 - py },
+            segCol,
+        );
+        rl.drawTriangle(
+            .{ .x = x1 + px, .y = y1 + py },
+            .{ .x = x1 - px, .y = y1 - py },
+            .{ .x = x0 - px, .y = y0 - py },
+            segCol,
+        );
+    }
 }
 
 fn fmtZ(buf: []u8, comptime f: []const u8, args: anytype) [:0]const u8 {
@@ -280,9 +362,12 @@ pub const Renderer = struct {
                     self.burst(b.x, b.y, 4, 90, 0.25, 2, col.ballGlow, 0);
                 }
             },
+            .bumperBounce => |pos| {
+                self.burst(pos.x, pos.y, 8, 150, 0.3, 2, col.bumper, 0);
+            },
             .capsuleCaught => |p| {
-                const px = g.paddleX + gmod.PaddleW / 2;
-                self.burst(px, gmod.PaddleY, 18, 150, 0.5, 3, powerColor(p), -50);
+                const pr = g.paddleRect();
+                self.burst(pr.x + pr.w / 2, gmod.PaddleY, 18, 150, 0.5, 3, powerColor(p), -50);
                 self.addFlash(0.12, powerColor(p));
             },
             .ballLost => {
@@ -292,7 +377,7 @@ pub const Renderer = struct {
                 self.addFlash(0.25, col.laser);
             },
             .bossHit => {
-                const b = g.boss.rect;
+                const b = bossTargetRect(g);
                 self.burst(b.x + b.w / 2, b.y + b.h / 2, 10, 180, 0.4, 3, col.bossBody2, 150);
                 self.addShake(5);
                 self.addFlash(0.12, col.ballCore);
@@ -302,11 +387,37 @@ pub const Renderer = struct {
                 self.addFlash(0.4, col.bossBody2);
             },
             .bossDefeat => {
-                const b = g.boss.rect;
+                const b = bossTargetRect(g);
                 self.burst(b.x + b.w / 2, b.y + b.h / 2, 60, 320, 0.9, 5, col.bossBody, 200);
                 self.burst(b.x + b.w / 2, b.y + b.h / 2, 40, 220, 0.8, 4, col.gold, 150);
                 self.addShake(18);
                 self.addFlash(0.7, col.ballCore);
+            },
+            // M5 boss mechanics: telegraph warning, ghost shimmer, split burst
+            .bossCharge => {
+                const b = bossTargetRect(g);
+                self.addShake(4);
+                self.addFlash(0.15, col.laser);
+                self.burst(b.x + b.w / 2, b.y + b.h, 10, 120, 0.35, 2, col.laser, 120);
+            },
+            .bossGhost => {
+                const b = bossTargetRect(g);
+                self.burst(b.x + b.w / 2, b.y + b.h / 2, 14, 110, 0.45, 2, col.star, 60);
+            },
+            .bossSplit => {
+                const b = g.boss.rect;
+                self.burst(b.x + b.w / 2, b.y + b.h / 2, 44, 280, 0.7, 4, col.bossBody, 180);
+                self.burst(b.x + b.w / 2, b.y + b.h / 2, 26, 200, 0.6, 3, col.gold, 120);
+                self.addShake(14);
+                self.addFlash(0.5, col.bossBody2);
+            },
+            .miniDefeat => |pos| {
+                // A mini bursts where it stood — the boss-defeat language,
+                // scaled down to one of two bodies.
+                self.burst(pos.x, pos.y, 40, 260, 0.7, 4, col.bossBody, 180);
+                self.burst(pos.x, pos.y, 24, 190, 0.55, 3, col.gold, 150);
+                self.addShake(10);
+                self.addFlash(0.35, col.ballCore);
             },
             .levelClear => self.addFlash(0.3, col.gold),
             .victory => {
@@ -361,6 +472,7 @@ pub const Renderer = struct {
         self.drawStars();
         switch (g.phase) {
             .title => self.drawTitle(g),
+            .stageSelect => self.drawStageSelect(g),
             else => {
                 self.drawWorld(g);
                 self.drawHud(g);
@@ -490,6 +602,11 @@ pub const Renderer = struct {
             .tough => if (brick.hp >= 2) c(0x28e0c8) else c(0x1a8a7a),
             .steel => c(0x9aa0b4),
             .explosive => c(0xff7020),
+            // Lime and pale gold sit outside the row ramp (row 4 is sky, row 2
+            // is gold) so these never read as ordinary bricks.
+            .moving => c(0xb8ff40),
+            .gift => c(0xfff0a0),
+            .bumper => col.bumper,
         };
     }
 
@@ -508,6 +625,17 @@ pub const Renderer = struct {
         // full size; only the drawing is inset.
         for (g.bricks[0..g.brickCount]) |b| {
             if (!b.alive) continue;
+            if (b.kind == .bumper) {
+                // Glowing ring: a soft pulsing halo plus two concentric
+                // rings. The collision shape is a circle of BumperRadius
+                // centered in the cell (see game.stepBallCollide).
+                const center = toVec(.init(b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2));
+                const pulse = 0.5 + 0.5 * @sin(self.time * 6);
+                rl.drawCircleGradient(center, gmod.BumperRadius + 8, col.bumper.fade(0.30 + 0.25 * pulse), col.bumper.fade(0));
+                rl.drawCircleLinesV(center, gmod.BumperRadius, col.bumper);
+                rl.drawCircleLinesV(center, gmod.BumperRadius - 5, col.bumper.brightness(0.55));
+                continue;
+            }
             const vr = rl.Rectangle{ .x = b.rect.x + 1, .y = b.rect.y + 1, .width = b.rect.w - 2, .height = b.rect.h - 2 };
             const base = brickColor(b);
             if (b.kind == .explosive) {
@@ -537,9 +665,14 @@ pub const Renderer = struct {
             const rect = rl.Rectangle{ .x = cap.pos.x - 18, .y = cap.pos.y - 8, .width = 36, .height = 16 };
             rl.drawRectangleRounded(rect, 0.5, 8, pc.fade(0.35));
             rl.drawRectangleRoundedLines(rect, 0.5, 8, pc);
-            const letter = powerLetter(cap.kind);
-            const w = rl.measureText(letter, 14);
-            rl.drawText(letter, fi(cap.pos.x - @as(f32, @floatFromInt(w)) / 2), fi(cap.pos.y - 7), 14, col.ballCore);
+            switch (cap.kind) {
+                .inverted, .overdrive, .paddleShrink, .chaos => drawSkull(cap.pos.x, cap.pos.y),
+                else => {
+                    const letter = powerLetter(cap.kind);
+                    const w = rl.measureText(letter, 14);
+                    rl.drawText(letter, fi(cap.pos.x - @as(f32, @floatFromInt(w)) / 2), fi(cap.pos.y - 7), 14, col.ballCore);
+                },
+            }
         }
 
         // lasers
@@ -555,8 +688,11 @@ pub const Renderer = struct {
             rl.drawCircleV(toVec(p.pos), gmod.ProjectileRadius * 0.45, col.gold);
         }
 
-        // boss; gone on victory, where the bossDefeat explosion takes its place
-        if (g.boss.active and g.phase != .victory) self.drawBoss(g);
+        // boss; gone once defeated (hp <= 0 — the bossDefeat explosion takes
+        // its place) or on victory
+        if (g.boss.active and g.boss.hp > 0 and g.phase != .victory) self.drawBoss(g);
+        // splitter minis
+        if (g.miniCount > 0 and g.phase != .victory) self.drawMinis(g);
 
         // paddle; gone on game over, where the ballLost explosion takes its place
         if (g.phase != .gameOver) {
@@ -578,7 +714,9 @@ pub const Renderer = struct {
 
         // balls + trails
         for (g.balls[0..g.ballCount], 0..) |ball, bi| {
-            const trailCol = if (g.slowTimer > 0) col.trailSlow else col.ballGlow;
+            // Fireball: the trail burns orange and the glow swells.
+            const fire = g.fireballTimer > 0;
+            const trailCol = if (fire) col.trailFire else if (g.slowTimer > 0) col.trailSlow else col.ballGlow;
             var j: usize = 1;
             while (j < self.trailLen[bi]) : (j += 1) {
                 const t = self.trails[bi][j];
@@ -587,7 +725,9 @@ pub const Renderer = struct {
             }
             const stunned = ball.stunTimer > 0;
             const flash = stunned and @sin(self.time * 40) > 0;
-            rl.drawCircleGradient(toVec(ball.pos), ball.radius * 3, col.ballGlow.fade(0.35), col.ballGlow.fade(0));
+            const glowCol = if (fire) col.trailFire else col.ballGlow;
+            const glowR = if (fire) ball.radius * 3.6 else ball.radius * 3.0;
+            rl.drawCircleGradient(toVec(ball.pos), glowR, glowCol.fade(0.35), glowCol.fade(0));
             rl.drawCircleV(toVec(ball.pos), ball.radius, if (flash) col.laser else col.ballCore);
             rl.drawCircleV(.{ .x = ball.pos.x - 2, .y = ball.pos.y - 2 }, ball.radius * 0.35, col.paddleHi);
         }
@@ -595,48 +735,89 @@ pub const Renderer = struct {
 
     fn drawBoss(self: *const Renderer, g: *const Game) void {
         const b = &g.boss;
-        const bob = @sin(self.time * 2.2) * 3;
+        const diving = b.chargeState == .diving;
+        const bob: f32 = if (diving) 0 else @sin(self.time * 2.2) * 3;
         const x = b.rect.x;
         const y = b.rect.y + bob;
         const body = if (b.phase == 2) col.bossBody2 else col.bossBody;
-        const jitter: f32 = if (b.phase == 2) @sin(self.time * 30) * 1.5 else 0;
+        const jitter: f32 = if (b.phase == 2 and !diving) @sin(self.time * 30) * 1.5 else 0;
+        // Ghost pass-through: the body turns translucent for the window.
+        const alpha: f32 = if (b.ghosted) 0.45 else 1.0;
+        // Telegraph: the boss flashes red-white so the dive reads as coming.
+        const telegraphing = b.chargeState == .telegraph;
+        const teleFlash = telegraphing and @sin(self.time * 30) > 0;
+
+        // dive trail: a streak of light trailing the diving body, aligned
+        // with its locked dive direction. The beam starts on the body's edge
+        // along that direction, so a steep dive never pokes a stub out
+        // under the boss's bottom line.
+        if (diving) {
+            const vlen = @max(1.0, @sqrt(b.diveVel.x * b.diveVel.x + b.diveVel.y * b.diveVel.y));
+            const ux = -b.diveVel.x / vlen;
+            const uy = -b.diveVel.y / vlen;
+            const edge = @min(
+                b.rect.h / 2 / @max(0.001, @abs(uy)),
+                b.rect.w / 2 / @max(0.001, @abs(ux)),
+            );
+            drawBeam(
+                x + b.rect.w / 2 + ux * edge,
+                y + b.rect.h / 2 + uy * edge,
+                ux,
+                uy,
+                gmod.ChargeTrailLen,
+                b.rect.w - 40,
+                col.projectile,
+                0.35,
+                0,
+            );
+        }
 
         // glow
-        rl.drawRectangleRounded(.{ .x = x - 6 + jitter, .y = y - 6, .width = b.rect.w + 12, .height = b.rect.h + 12 }, 0.3, 8, body.fade(0.25));
+        rl.drawRectangleRounded(.{ .x = x - 6 + jitter, .y = y - 6, .width = b.rect.w + 12, .height = b.rect.h + 12 }, 0.3, 8, body.fade(0.25 * alpha));
         // body
-        rl.drawRectangleGradientV(fi(x + jitter), fi(y), fi(b.rect.w), fi(b.rect.h), body.brightness(0.3), col.bossDark);
+        const bodyCol = if (teleFlash) col.ballCore else body;
+        rl.drawRectangleGradientV(fi(x + jitter), fi(y), fi(b.rect.w), fi(b.rect.h), bodyCol.brightness(0.3).fade(alpha), col.bossDark.fade(alpha));
         // armor plates
         for (0..4) |i| {
-            rl.drawRectangle(fi(x + jitter) + 12 + @as(i32, @intCast(i)) * 38, fi(y) + 8, 26, 6, body.brightness(0.5));
+            rl.drawRectangle(fi(x + jitter) + 12 + @as(i32, @intCast(i)) * 38, fi(y) + 8, 26, 6, body.brightness(0.5).fade(alpha));
         }
         // horns
         rl.drawTriangle(
             .{ .x = x + 20 + jitter, .y = y },
             .{ .x = x + 34 + jitter, .y = y },
             .{ .x = x + 27 + jitter, .y = y - 16 },
-            col.bossDark,
+            col.bossDark.fade(alpha),
         );
         rl.drawTriangle(
             .{ .x = x + b.rect.w - 34 + jitter, .y = y },
             .{ .x = x + b.rect.w - 20 + jitter, .y = y },
             .{ .x = x + b.rect.w - 27 + jitter, .y = y - 16 },
-            col.bossDark,
+            col.bossDark.fade(alpha),
         );
         // eyes track the first ball
         const target = if (g.ballCount > 0) g.balls[0].pos else Vec2.init(400, 560);
         for (0..2) |i| {
             const ex = x + 48 + @as(f32, @floatFromInt(i)) * 64 + jitter;
             const ey = y + 28;
-            rl.drawCircleV(.{ .x = ex, .y = ey }, 11, col.ballCore);
+            rl.drawCircleV(.{ .x = ex, .y = ey }, 11, col.ballCore.fade(alpha));
             const dx = target.x - ex;
             const dy = target.y - ey;
             const len = @max(1, @sqrt(dx * dx + dy * dy));
             rl.drawCircleV(.{ .x = ex + dx / len * 4, .y = ey + dy / len * 4 }, 5, if (b.phase == 2) col.laser else col.bossDark);
         }
         // charge-up mouth glow before firing
-        if (b.fireTimer < 0.5) {
+        if (b.fireTimer < 0.5 and b.chargeState == .idle and !b.ghosted) {
             const pulse = 0.5 + 0.5 * @sin(self.time * 25);
             rl.drawCircleGradient(.{ .x = x + b.rect.w / 2 + jitter, .y = y + b.rect.h }, 14 + 6 * pulse, col.projectile.fade(0.8), col.projectile.fade(0));
+        }
+        // stunned: stars circling overhead, and the body slumps (drawn dim)
+        if (b.chargeState == .stunned) {
+            for (0..3) |i| {
+                const ang = self.time * 4 + @as(f32, @floatFromInt(i)) * 2.094;
+                const sx = x + b.rect.w / 2 + @cos(ang) * 30;
+                const sy = y - 12 + @sin(ang) * 7;
+                rl.drawCircleV(.{ .x = sx, .y = sy }, 4, col.gold);
+            }
         }
         // hit flash
         if (b.flashTimer > 0) {
@@ -647,6 +828,47 @@ pub const Renderer = struct {
         rl.drawRectangle(250, 36, 300, 10, col.bgTop.fade(0.8));
         rl.drawRectangle(250, 36, fi(300 * frac), 10, if (b.phase == 2) col.bossBody2 else col.paddleSticky);
         rl.drawRectangleLines(250, 36, 300, 10, col.hud.fade(0.6));
+    }
+
+    /// Splitter minis: a shrunk boss body with its own HP bar, ghost
+    /// translucency, and charger telegraph/stun states.
+    fn drawMinis(self: *const Renderer, g: *const Game) void {
+        for (g.minis[0..g.miniCount]) |*m| {
+            if (!m.alive) continue;
+            const x = m.rect.x;
+            const y = m.rect.y;
+            const body = if (m.phase == 2) col.bossBody2 else col.bossBody;
+            const alpha: f32 = if (m.ghosted) 0.45 else 1.0;
+            const teleFlash = m.chargeState == .telegraph and @sin(self.time * 30) > 0;
+
+            // glow + body
+            rl.drawRectangleRounded(.{ .x = x - 4, .y = y - 4, .width = m.rect.w + 8, .height = m.rect.h + 8 }, 0.3, 8, body.fade(0.25 * alpha));
+            const bodyCol = if (teleFlash) col.ballCore else body;
+            rl.drawRectangleGradientV(fi(x), fi(y), fi(m.rect.w), fi(m.rect.h), bodyCol.brightness(0.3).fade(alpha), col.bossDark.fade(alpha));
+            // eyes
+            for (0..2) |i| {
+                const ex = x + 24 + @as(f32, @floatFromInt(i)) * 32;
+                rl.drawCircleV(.{ .x = ex, .y = y + m.rect.h / 2 }, 6, col.ballCore.fade(alpha));
+                rl.drawCircleV(.{ .x = ex, .y = y + m.rect.h / 2 + 1 }, 3, if (m.phase == 2) col.laser else col.bossDark);
+            }
+            // stun stars
+            if (m.chargeState == .stunned) {
+                for (0..3) |i| {
+                    const ang = self.time * 4 + @as(f32, @floatFromInt(i)) * 2.094;
+                    const sx = x + m.rect.w / 2 + @cos(ang) * 20;
+                    const sy = y - 8 + @sin(ang) * 5;
+                    rl.drawCircleV(.{ .x = sx, .y = sy }, 3, col.gold);
+                }
+            }
+            // hit flash
+            if (m.flashTimer > 0) {
+                rl.drawRectangleRounded(.{ .x = x, .y = y, .width = m.rect.w, .height = m.rect.h }, 0.2, 6, col.ballCore.fade(0.7));
+            }
+            // per-mini HP bar above the body
+            const frac = @as(f32, @floatFromInt(m.hp)) / @as(f32, @floatFromInt(@max(1, m.maxHp)));
+            rl.drawRectangle(fi(x), fi(y) - 8, fi(m.rect.w), 4, col.bgTop.fade(0.8));
+            rl.drawRectangle(fi(x), fi(y) - 8, fi(m.rect.w * frac), 4, if (m.phase == 2) col.bossBody2 else col.paddleSticky);
+        }
     }
 
     fn drawHud(self: *const Renderer, g: *const Game) void {
@@ -675,8 +897,10 @@ pub const Renderer = struct {
 
         // active power-up timers
         var y: f32 = 545;
-        if (g.expandTimer > 0) {
-            self.drawTimerBar(700, y, g.expandTimer / gmod.EffectDuration, c(0x3ec6ff), "E");
+        if (g.paddleSizeTimer > 0) {
+            const tierCol = if (g.paddleTier == .enlarge) c(0x3ec6ff) else powerColor(.paddleShrink);
+            const tierLetter: [:0]const u8 = if (g.paddleTier == .enlarge) "E" else "s";
+            self.drawTimerBar(700, y, g.paddleSizeTimer / gmod.PaddleTierDuration, tierCol, tierLetter);
             y -= 18;
         }
         if (g.slowTimer > 0) {
@@ -689,6 +913,22 @@ pub const Renderer = struct {
         }
         if (g.stickyTimer > 0) {
             self.drawTimerBar(700, y, g.stickyTimer / gmod.StickyDuration, col.paddleSticky, "B");
+            y -= 18;
+        }
+        if (g.invertedTimer > 0) {
+            self.drawTimerBar(700, y, g.invertedTimer / gmod.EffectDuration, powerColor(.inverted), "I");
+            y -= 18;
+        }
+        if (g.overdriveTimer > 0) {
+            self.drawTimerBar(700, y, g.overdriveTimer / gmod.EffectDuration, powerColor(.overdrive), "O");
+            y -= 18;
+        }
+        if (g.chaosTimer > 0) {
+            self.drawTimerBar(700, y, g.chaosTimer / gmod.EffectDuration, powerColor(.chaos), "C");
+            y -= 18;
+        }
+        if (g.fireballTimer > 0) {
+            self.drawTimerBar(700, y, g.fireballTimer / gmod.FireballDuration, powerColor(.fireball), "F");
             y -= 18;
         }
     }
@@ -709,8 +949,8 @@ pub const Renderer = struct {
         rl.drawText(title, lx + 4, 144, 64, col.bossDark);
         rl.drawText(title, lx, 140, 64, col.gold);
         rl.drawText(title, lx, 140, 64, col.ballCore.fade(0.15 + 0.1 * @sin(t * 3)));
-        // Touch devices get a purpose-built layout: tappable difficulty and
-        // stage tiles plus a wide START button (no row cursor, no stepper).
+        // Touch devices get a purpose-built layout: tappable difficulty tiles,
+        // a wide GAME START button and a STAGE SELECT button (no row cursor).
         if (self.touchActive) {
             self.drawTitleTouch(g);
             return;
@@ -720,40 +960,37 @@ pub const Renderer = struct {
         const names = [3][:0]const u8{ "EASY", "NORMAL", "HARD" };
         const diffLabel = "DIFFICULTY";
         const diffActive = g.menuRow == 0;
-        rl.drawText(diffLabel, @divTrunc(800 - rl.measureText(diffLabel, 20), 2), 280, 20, if (diffActive) col.hud else col.hudDim);
+        rl.drawText(diffLabel, @divTrunc(800 - rl.measureText(diffLabel, 20), 2), 252, 20, if (diffActive) col.hud else col.hudDim);
         for (names, 0..) |name, i| {
             const cx: i32 = 400 + (@as(i32, @intCast(i)) - 1) * 160; // slot centers 240/400/560
-            self.drawSelectorOption(cx, 312, name, i == @backingInt(g.difficulty), diffActive);
+            self.drawSelectorOption(cx, 284, name, i == @backingInt(g.difficulty), diffActive);
         }
 
-        // stage selector: five slots, same visual language as difficulty.
-        const stageNames = [5][:0]const u8{ "1", "2", "3", "4", "5" };
-        const stageLabel = "STAGE";
-        rl.drawText(stageLabel, @divTrunc(800 - rl.measureText(stageLabel, 20), 2), 360, 20, if (diffActive) col.hudDim else col.hud);
-        for (stageNames, 0..) |name, i| {
-            const cx: i32 = 400 + (@as(i32, @intCast(i)) - 2) * 70; // slot centers 260..540
-            self.drawSelectorOption(cx, 392, name, i == g.stage, !diffActive);
-        }
+        // GAME START row: begins the run at the selected stage.
+        const startActive = g.menuRow == 1;
+        self.drawSelectorOption(400, 348, "GAME START", true, startActive);
+        // STAGE SELECT row: opens the dedicated stage-select screen (grid +
+        // medal pips), replacing the old cramped inline stage selector.
+        self.drawSelectorOption(400, 404, "STAGE SELECT", true, g.menuRow == 2);
 
         if (@sin(t * 4) > -0.2) {
-            var pbuf: [32]u8 = undefined;
-            const press = self.prompt(&pbuf, "TO START");
-            rl.drawText(press, @divTrunc(800 - rl.measureText(press, 22), 2), 452, 22, col.ballCore);
+            var pbuf: [48]u8 = undefined;
+            const press = self.prompt(&pbuf, if (g.menuRow == 2) "TO OPEN" else "TO START");
+            rl.drawText(press, @divTrunc(800 - rl.measureText(press, 22), 2), 460, 22, col.ballCore);
         }
 
         const hi = "HI-SCORE";
-        rl.drawText(hi, @divTrunc(800 - rl.measureText(hi, 18), 2), 496, 18, col.hudDim);
+        rl.drawText(hi, @divTrunc(800 - rl.measureText(hi, 18), 2), 500, 18, col.hudDim);
         var buf: [32]u8 = undefined;
         const his = fmtZ(&buf, "{d}", .{g.highScore});
-        rl.drawText(his, @divTrunc(800 - rl.measureText(his, 24), 2), 518, 24, col.gold);
+        rl.drawText(his, @divTrunc(800 - rl.measureText(his, 24), 2), 522, 24, col.gold);
     }
 
-    /// Touch title layout: labels above tappable difficulty and stage tiles,
-    /// a wide START button (the only way to begin a run on touch — tapping
-    /// dead space does nothing), and the hi-score kept small at the bottom.
+    /// Touch title layout: labels above the tappable difficulty tiles, a
+    /// GAME START button and a STAGE SELECT button side by side, with the
+    /// hi-score kept small at the bottom.
     fn drawTitleTouch(self: *const Renderer, g: *const Game) void {
         const diffNames = [3][:0]const u8{ "EASY", "NORMAL", "HARD" };
-        const stageNames = [5][:0]const u8{ "1", "2", "3", "4", "5" };
 
         const dl = "DIFFICULTY";
         rl.drawText(dl, @divTrunc(800 - rl.measureText(dl, 20), 2), 236, 20, col.hud);
@@ -761,17 +998,88 @@ pub const Renderer = struct {
             self.drawTouchTile(toRl(r), name, 22, i == @backingInt(g.difficulty));
         }
 
-        const sl = "STAGE";
-        rl.drawText(sl, @divTrunc(800 - rl.measureText(sl, 20), 2), 348, 20, col.hud);
-        for (touchui.stageTiles, stageNames, 0..) |r, name, i| {
-            self.drawTouchTile(toRl(r), name, 26, i == g.stage);
-        }
-
-        self.drawTouchButton(toRl(touchui.startButton), "START", col.gold);
+        self.drawTouchButton(toRl(touchui.startButton), "GAME START", col.paddle);
+        self.drawTouchButton(toRl(touchui.stageMenuButton), "STAGE SELECT", col.gold);
 
         var buf: [32]u8 = undefined;
         const hi = fmtZ(&buf, "HI-SCORE {d}", .{g.highScore});
         rl.drawText(hi, @divTrunc(800 - rl.measureText(hi, 16), 2), 546, 16, col.hudDim);
+    }
+
+    /// Stage-select screen: an 8-column grid of stage tiles with medal pips
+    /// for the currently selected difficulty (switching difficulty on the
+    /// title swaps the set). Keyboard/gamepad move a cursor and confirm; on
+    /// touch every tile is a direct tap-to-start target plus a BACK button.
+    fn drawStageSelect(self: *const Renderer, g: *const Game) void {
+        const medals = g.difficultyMedals();
+        const diffNames = [3][:0]const u8{ "EASY", "NORMAL", "HARD" };
+
+        // heading
+        const head = "SELECT STAGE";
+        const hw = rl.measureText(head, 40);
+        rl.drawText(head, @divTrunc(800 - hw, 2) + 3, 103, 40, col.bossDark);
+        rl.drawText(head, @divTrunc(800 - hw, 2), 100, 40, col.gold);
+        // whose medals these are
+        var dbuf: [32]u8 = undefined;
+        const dl = fmtZ(&dbuf, "MEDALS: {s}", .{diffNames[@backingInt(g.difficulty)]});
+        rl.drawText(dl, @divTrunc(800 - rl.measureText(dl, 18), 2), 168, 18, col.hudDim);
+
+        // grid tiles: stage number + medal pips
+        for (touchui.stageSelectTiles, 0..) |r, i| {
+            const cursor = !self.touchActive and i == g.stageCursor;
+            const rr = toRl(r);
+            rl.drawRectangleRounded(rr, 0.18, 10, if (cursor) col.gold.fade(0.22) else col.hudDim.fade(0.16));
+            if (cursor) rl.drawRectangleRoundedLines(rr, 0.18, 10, col.gold.fade(0.9));
+            var nbuf: [8]u8 = undefined;
+            const num = fmtZ(&nbuf, "{d}", .{i + 1});
+            const numW: f32 = @floatFromInt(rl.measureText(num, 28));
+            rl.drawText(num, fi(rr.x + (rr.width - numW) / 2), fi(rr.y + 16), 28, if (cursor) col.gold else col.hud);
+            // pips: speedrun + flawless on every tile, champion on the last
+            const last = i == levels.LEVEL_COUNT - 1;
+            var pipX = rr.x + rr.width / 2 - (if (last) @as(f32, 24) else @as(f32, 12));
+            const pipY = rr.y + rr.height - 14;
+            self.drawMedalPip(pipX, pipY, medals.speedrun[i], col.gold);
+            pipX += 24;
+            self.drawMedalPip(pipX, pipY, medals.flawless[i], col.paddle);
+            if (last) {
+                pipX += 24;
+                self.drawMedalPip(pipX, pipY, medals.champion, col.bumper);
+            }
+        }
+
+        // pip legend
+        const legendY: f32 = 448;
+        self.drawLegendItem(220, legendY, "SPEEDRUN", col.gold);
+        self.drawLegendItem(400, legendY, "FLAWLESS", col.paddle);
+        self.drawLegendItem(580, legendY, "CHAMPION", col.bumper);
+
+        if (self.touchActive) {
+            self.drawTouchButton(toRl(touchui.stageSelectBack), "BACK", col.laser);
+        } else if (@sin(self.time * 4) > -0.2) {
+            const back = "PRESS ESC TO GO BACK";
+            rl.drawText(back, @divTrunc(800 - rl.measureText(back, 18), 2), 510, 18, col.hudDim);
+        }
+    }
+
+    /// One medal pip: a filled dot when earned, a faint ring when not (so
+    /// every medal shows as collectible).
+    fn drawMedalPip(self: *const Renderer, cx: f32, cy: f32, earned: bool, color: rl.Color) void {
+        _ = self;
+        if (earned) {
+            rl.drawCircle(fi(cx), fi(cy), 5, color);
+        } else {
+            rl.drawCircleLines(fi(cx), fi(cy), 5, color.fade(0.3));
+        }
+    }
+
+    /// Legend entry: colored dot + label, centered on `cx`.
+    fn drawLegendItem(self: *const Renderer, cx: f32, y: f32, label: [:0]const u8, color: rl.Color) void {
+        _ = self;
+        const lw: f32 = @floatFromInt(rl.measureText(label, 14));
+        const total = 14 + lw;
+        const x0 = cx - total / 2;
+        rl.drawCircle(@intFromFloat(x0 + 5), @as(i32, @intFromFloat(y)) + 7, 5, color);
+        rl.drawText(label, @intFromFloat(x0 + 18), @intFromFloat(y), 14, col.hudDim);
     }
 
     /// One tappable title tile: dim rounded tile, gold highlight when selected.

@@ -5,13 +5,19 @@ const std = @import("std");
 const builtin = @import("builtin");
 const rl = @import("raylib");
 const gmod = @import("game.zig");
+const levels = @import("levels.zig");
 const render = @import("render.zig");
 const audio_mod = @import("audio.zig");
 const synth = @import("audio_synth.zig");
 const gamepad = @import("gamepad.zig");
 const touchui = @import("touchui.zig");
+const save_mod = @import("save.zig");
 
 const isWasm = builtin.target.os.tag == .emscripten;
+
+/// The dive rush fades to mute over this long when the dive ends instead of
+/// cutting (see the diveFade state in the main loop).
+const DiveFadeTime: f32 = 0.3;
 
 /// Fullscreen interop, provided by web/fullscreen.js via emcc --js-library.
 /// Only exists on wasm; every call site is comptime-gated on isWasm so
@@ -19,6 +25,104 @@ const isWasm = builtin.target.os.tag == .emscripten;
 /// (orientation auto-fullscreen, wake-lock re-acquire) at startup.
 extern fn bd_init() void;
 extern fn bd_toggle_fullscreen() void;
+
+/// Save interop (wasm only, same js-library): localStorage backed by the
+/// "brickade-save" key. bd_save_load returns the stored JSON (or null);
+/// the returned pointer is only valid until the next call into JS, so the
+/// caller must consume it immediately.
+extern fn bd_save_load() callconv(.c) ?[*:0]const u8;
+extern fn bd_save_store(json: [*:0]const u8) void;
+
+/// NUL-terminate a slice for a libc call (caller owns).
+fn toC(alloc: std.mem.Allocator, s: []const u8) ![:0]u8 {
+    const z = try alloc.allocSentinel(u8, s.len, 0);
+    @memcpy(z[0..s.len], s);
+    return z;
+}
+
+/// The native save directory: $XDG_DATA_HOME/brickade, falling back to
+/// ~/.local/share/brickade (the XDG data dir). Caller owns the result.
+fn nativeSaveDir(alloc: std.mem.Allocator) ![]u8 {
+    if (std.c.getenv("XDG_DATA_HOME")) |d| {
+        return std.fmt.allocPrint(alloc, "{s}/brickade", .{std.mem.span(d)});
+    }
+    const home = std.mem.span(std.c.getenv("HOME") orelse return error.NoHome);
+    return std.fmt.allocPrint(alloc, "{s}/.local/share/brickade", .{home});
+}
+
+/// Load the save at startup: wasm reads localStorage, native reads
+/// <xdg-data-dir>/brickade/save.json. Missing or corrupt data yields a
+/// fresh default save (save.zig guarantees the corrupt-data half).
+fn loadSave(alloc: std.mem.Allocator) save_mod.Save {
+    if (comptime isWasm) {
+        const json = bd_save_load() orelse return .{};
+        return save_mod.parse(alloc, std.mem.span(json)) catch .{};
+    }
+    const dir = nativeSaveDir(alloc) catch return .{};
+    defer alloc.free(dir);
+    const path = std.fmt.allocPrintSentinel(alloc, "{s}/save.json", .{dir}, 0) catch return .{};
+    defer alloc.free(path);
+    const fd = std.c.open(path.ptr, .{}); // O_RDONLY
+    if (fd < 0) return .{}; // no save yet: fresh defaults
+    defer _ = std.c.close(fd);
+    // Saves are tiny; one bounded buffer beats streaming plumbing.
+    const maxSave: usize = 1 << 16;
+    const text = alloc.alloc(u8, maxSave) catch return .{};
+    defer alloc.free(text);
+    var len: usize = 0;
+    while (len < maxSave) {
+        const n = std.c.read(fd, text[len..].ptr, maxSave - len);
+        if (n <= 0) break;
+        len += @intCast(n);
+    }
+    return save_mod.parse(alloc, text[0..len]) catch .{};
+}
+
+/// Persist the save: same split as loadSave. Best effort throughout — a
+/// failed write (read-only fs, private-mode browser) must never break the
+/// session.
+fn persistSave(alloc: std.mem.Allocator, s: save_mod.Save) void {
+    const json = save_mod.serialize(alloc, s) catch return;
+    defer alloc.free(json);
+    if (comptime isWasm) {
+        const zjson = toC(alloc, json) catch return;
+        defer alloc.free(zjson);
+        bd_save_store(zjson);
+        return;
+    }
+    const dir = nativeSaveDir(alloc) catch return;
+    defer alloc.free(dir);
+    // mkdir -p by hand: the XDG base itself may be missing too. EEXIST and
+    // any other failure here is harmless — the open below gives the truth.
+    if (std.fs.path.dirname(dir)) |parent| {
+        const pz = toC(alloc, parent) catch return;
+        defer alloc.free(pz);
+        _ = std.c.mkdir(pz, @as(std.c.mode_t, 0o755));
+    }
+    const dz = toC(alloc, dir) catch return;
+    defer alloc.free(dz);
+    _ = std.c.mkdir(dz, @as(std.c.mode_t, 0o755));
+    const path = std.fmt.allocPrintSentinel(alloc, "{s}/save.json", .{dir}, 0) catch return;
+    defer alloc.free(path);
+    // Write to a temp file and rename: rename is atomic, so a crash mid-
+    // write leaves the previous save.json intact instead of a truncation.
+    const tmp = std.fmt.allocPrintSentinel(alloc, "{s}/save.json.tmp", .{dir}, 0) catch return;
+    defer alloc.free(tmp);
+    const fd = std.c.open(
+        tmp.ptr,
+        .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true },
+        @as(std.c.mode_t, 0o644),
+    );
+    if (fd < 0) return;
+    defer _ = std.c.close(fd);
+    var off: usize = 0;
+    while (off < json.len) {
+        const n = std.c.write(fd, json[off..].ptr, json.len - off);
+        if (n <= 0) return; // interrupted or failed: best effort, give up
+        off += @intCast(n);
+    }
+    _ = std.c.rename(tmp.ptr, path.ptr);
+}
 
 pub fn main() anyerror!void {
     rl.initWindow(800, 600, "BRICKADE");
@@ -29,12 +133,18 @@ pub fn main() anyerror!void {
     rl.setExitKey(.null); // Esc is pause; quit via window close or title-screen Esc
     rl.initAudioDevice();
 
+    const alloc = std.heap.page_allocator;
+
     var g = gmod.Game.init(@intCast(@as(u32, @intFromFloat(@trunc(rl.getTime() * 1000))) & 0xffff_ffff));
+    g.loadSave(loadSave(alloc)); // medals + high score (fresh defaults when missing/corrupt)
     var rd = render.Renderer.init();
     var audio = audio_mod.Audio.init();
     defer audio.deinit();
 
     var events: [gmod.MaxEvents]gmod.Event = undefined;
+    // The dive rush fades to mute when the dive ends: this counts the fade
+    // down (null = not fading). See DiveFadeTime.
+    var diveFade: ?f32 = null;
 
     // Demo mode (BRICKADE_DEMO=1): scripted input timeline + auto-screenshots.
     const demo = std.c.getenv("BRICKADE_DEMO") != null;
@@ -127,6 +237,7 @@ pub fn main() anyerror!void {
         if (nTouch > 0) rd.touchActive = true;
         const screen: touchui.Screen = switch (g.phase) {
             .title => .title,
+            .stageSelect => .stageSelect,
             .playing => .playing,
             .paused => .paused,
             .levelClear, .gameOver, .victory => .results,
@@ -149,15 +260,20 @@ pub fn main() anyerror!void {
         if (fi.moveDir != 0) input.moveDir = fi.moveDir;
         rd.touchMoveLeft = fi.moveLeftHeld;
         rd.touchMoveRight = fi.moveRightHeld;
-        // START reuses the contextual-action path (game.zig title phase).
-        if (fi.action or fi.startPressed) input.action = true;
+        if (fi.action) input.action = true;
         if (fi.pause) input.pause = true;
         if (fi.fullscreen and isWasm) bd_toggle_fullscreen();
         input.selectDifficulty = fi.selectDifficulty;
+        input.openStageMenu = fi.openStageMenu;
         input.selectStage = fi.selectStage;
+        input.stageBack = fi.stageBack;
+        input.startPressed = fi.startPressed;
         input.pickPause = fi.pickPause;
 
-        if (g.phase == .title and rl.isKeyPressed(.escape)) break;
+        // Esc on the title quits the game — but only on desktop. On web there
+        // is no window to close, so breaking the loop would just leave a black
+        // canvas; there it's a no-op.
+        if (g.phase == .title and !isWasm and rl.isKeyPressed(.escape)) break;
 
         if (demo) {
             demoT += dt;
@@ -169,7 +285,7 @@ pub fn main() anyerror!void {
             if (demoT > 5.8 and demoT < 6.0) input.pause = true; // resume
             if (demoT > 6.5 and !demoWarped) {
                 demoWarped = true;
-                g.startLevel(4); // boss level
+                g.startLevel(3); // boss level
             }
             if (demoT > 7.5 and demoT < 7.7) input.action = true; // launch at boss
             for (shotTimes, 0..) |s, i| {
@@ -184,10 +300,24 @@ pub fn main() anyerror!void {
 
         // ---------------------------------------------------------- update
         g.update(dt, input);
+        // Persist immediately when the game changed the save (medal earned,
+        // high score banked): one write per change, never per frame.
+        if (g.saveDirty) {
+            g.saveDirty = false;
+            persistSave(alloc, g.save);
+        }
         const n = g.drainEvents(&events);
         const evs = events[0..n];
 
         for (evs) |ev| {
+            // The dive is the one sustained sound: it plays on .bossDive and
+            // fades to mute on .bossDiveEnd (the dive was caught or ran out).
+            // Every other event maps to a one-shot SFX below.
+            if (ev == .bossDive) {
+                audio.setSfxVolume(.bossDive, 1.0); // a fresh dive starts loud
+                diveFade = null;
+            }
+            if (ev == .bossDiveEnd) diveFade = DiveFadeTime;
             const sfx: ?synth.SfxKind = switch (ev) {
                 .brickDestroyed => |k| switch (k) {
                     .steel => .steelClank,
@@ -196,26 +326,64 @@ pub fn main() anyerror!void {
                 },
                 .brickCracked => .brickHit,
                 .steelBounce => .steelClank,
+                .fireballPierce => .pierce,
+                .fireballReady => .capsuleCatch, // the reward chime: a free fireball
+                .bumperBounce => .bumperBounce,
                 .wallBounce => .wallBounce,
                 .paddleBounce, .launched => .paddleBounce,
                 .capsuleDropped => null,
-                .capsuleCaught => .capsuleCatch,
+                .capsuleCaught => |p| switch (p) {
+                    .inverted, .overdrive, .paddleShrink, .chaos => .curse,
+                    else => .capsuleCatch,
+                },
                 .laserFire => .laser,
                 .ballLost => .ballLost,
                 .gameOver => .gameOver,
-                .levelClear => .levelClear,
                 .bossHit => .bossHit,
                 .bossPhase, .bossDefeat => .explosion,
-                .victory => .victory,
+                // The boss kill rings the level-clear jingle — every fight
+                // ends the same way, over the ending theme.
+                .victory => .levelClear,
                 .menuMove => .menuMove,
                 .bossShot => .bossShot,
                 .paddleHit => .steelClank,
+                // M5 boss mechanics: dedicated voices for the telegraph hum
+                // and the ghost pass-through, a sustained rush for the dive,
+                // and an explosion for the split.
+                .bossCharge => .bossTelegraph,
+                .bossGhost => .bossGhost,
+                .bossDive => .bossDive,
+                .bossDiveEnd => null, // faded above
+                .miniDefeat => .explosion,
+                .bossSplit => .explosion,
+                // Boss levels ring the clear jingle at the kill (the .victory
+                // event); the clear event would double it, so it stays silent.
+                .levelClear => if (levels.bossFight(g.levelIndex) != null) null else .levelClear,
             };
             if (sfx) |s| audio.playSfx(s);
         }
 
-        audio.setPaused(g.phase == .paused); // pausing the game pauses the bg music
-        audio.setTrack(gmod.trackFor(g.phase, g.levelIndex, g.boss.active));
+        // The dive rush fades to mute instead of cutting when the dive ends.
+        if (diveFade) |*fd| {
+            fd.* -= dt;
+            if (fd.* <= 0) {
+                audio.stopSfx(.bossDive);
+                diveFade = null;
+            } else {
+                audio.setSfxVolume(.bossDive, fd.* / DiveFadeTime);
+            }
+        }
+
+        // Pausing the game pauses the bg music.
+        audio.setPaused(g.phase == .paused);
+        // The boss theme stays on through the splitter fight: the split
+        // flips boss.active off while the minis keep fighting.
+        audio.setTrack(gmod.trackFor(g.phase, g.levelIndex, g.boss.active or g.miniCount > 0));
+        // Fireball raises the pitch, but only while actually playing: the
+        // timer freezes outside .playing, so gate it or the ending/title
+        // music would stay pitch-shifted after a fireball kill or quit.
+        // The shift eases in and out over synth.PitchRampDuration.
+        audio.setPitch(if (g.phase == .playing) gmod.musicPitchFor(g.fireballTimer) else 1.0, dt);
         audio.update();
         rd.update(dt, &g, evs);
 

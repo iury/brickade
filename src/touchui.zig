@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const physics = @import("physics.zig");
+const levels = @import("levels.zig");
 
 pub const Vec2 = physics.Vec2;
 pub const Rect = physics.Rect;
@@ -37,17 +38,34 @@ pub const difficultyTiles = [3]Rect{
     Rect.init(495, 268, 150, 56),
 };
 
-/// Title screen (touch): five stage tiles, direct selection.
-pub const stageTiles = [5]Rect{
-    Rect.init(143, 380, 90, 56),
-    Rect.init(249, 380, 90, 56),
-    Rect.init(355, 380, 90, 56),
-    Rect.init(461, 380, 90, 56),
-    Rect.init(567, 380, 90, 56),
+/// Title screen (touch): the wide GAME START button — begins a run at the
+/// selected stage.
+pub const startButton = Rect.init(155, 390, 230, 64);
+
+/// Title screen (touch): the STAGE tile opens the stage-select screen.
+pub const stageMenuButton = Rect.init(415, 390, 230, 64);
+
+/// Stage-select screen (touch + keyboard): one 80×80 tile per level in an
+/// 8-column grid (mobile-friendly targets), medal pips drawn inside by
+/// render.zig. Sized from the level count, so M7's 16 levels fill 8×2.
+pub const stageSelectTiles: [levels.LEVEL_COUNT]Rect = blk: {
+    var rects: [levels.LEVEL_COUNT]Rect = undefined;
+    var i: usize = 0;
+    while (i < levels.LEVEL_COUNT) : (i += 1) {
+        const col = i % 8;
+        const row = i / 8;
+        rects[i] = Rect.init(
+            38 + @as(f32, @floatFromInt(col)) * 92,
+            230 + @as(f32, @floatFromInt(row)) * 100,
+            80,
+            80,
+        );
+    }
+    break :blk rects;
 };
 
-/// Title screen (touch): the wide START button — the only way to begin a run.
-pub const startButton = Rect.init(260, 456, 280, 60);
+/// Stage-select screen (touch): the BACK button returns to the title.
+pub const stageSelectBack = Rect.init(250, 490, 300, 60);
 
 /// Pause menu (touch): big CONTINUE / QUIT buttons, one tap each.
 pub const continueButton = Rect.init(250, 300, 300, 70);
@@ -57,7 +75,7 @@ pub const quitButton = Rect.init(250, 390, 300, 70);
 
 /// Which screen layout a world point is resolved against. main.zig maps the
 /// game phase onto this.
-pub const Screen = enum { title, playing, paused, results };
+pub const Screen = enum { title, stageSelect, playing, paused, results };
 
 /// A control under a touch point.
 pub const Target = enum {
@@ -66,8 +84,10 @@ pub const Target = enum {
     pause, // tap: toggle pause (the on-screen pause button)
     fullscreen, // tap: toggle fullscreen
     difficulty, // tap: pick difficulty tile `index` (title)
-    stage, // tap: pick stage tile `index` (title)
-    start, // tap: START (title) — the only way to begin a run
+    stageMenu, // tap: STAGE tile — open the stage-select screen (title)
+    stage, // tap: stage grid tile `index` — start there (stage select)
+    stageBack, // tap: BACK — return to the title (stage select)
+    start, // tap: START (title) — begin a run at the selected stage
     pauseContinue, // tap: CONTINUE (pause menu)
     pauseQuit, // tap: QUIT (pause menu)
     tap, // free tap: launch (playing) / confirm (results)
@@ -85,6 +105,7 @@ pub const Hit = struct {
 pub fn resolve(pos: Vec2, screen: Screen) ?Hit {
     return switch (screen) {
         .title => resolveTitle(pos),
+        .stageSelect => resolveStageSelect(pos),
         .playing => resolvePlaying(pos),
         .paused => resolvePaused(pos),
         .results => resolveResults(pos),
@@ -110,12 +131,19 @@ fn resolveTitle(pos: Vec2) ?Hit {
     for (difficultyTiles, 0..) |r, i| {
         if (r.contains(pos)) return .{ .target = .difficulty, .index = @intCast(i) };
     }
-    for (stageTiles, 0..) |r, i| {
-        if (r.contains(pos)) return .{ .target = .stage, .index = @intCast(i) };
-    }
+    if (stageMenuButton.contains(pos)) return .{ .target = .stageMenu };
     if (startButton.contains(pos)) return .{ .target = .start };
     if (fullscreenButton.contains(pos)) return .{ .target = .fullscreen };
     return null; // dead space: only START starts
+}
+
+fn resolveStageSelect(pos: Vec2) ?Hit {
+    for (stageSelectTiles, 0..) |r, i| {
+        if (r.contains(pos)) return .{ .target = .stage, .index = @intCast(i) };
+    }
+    if (stageSelectBack.contains(pos)) return .{ .target = .stageBack };
+    if (fullscreenButton.contains(pos)) return .{ .target = .fullscreen };
+    return null; // dead space: the grid and BACK are button-driven
 }
 
 fn resolveResults(pos: Vec2) ?Hit {
@@ -141,7 +169,9 @@ pub const FrameInput = struct {
     pause: bool = false, // the pause button was tapped this frame
     fullscreen: bool = false, // the fullscreen button was tapped this frame
     selectDifficulty: ?u8 = null, // a difficulty tile was tapped (title)
-    selectStage: ?u8 = null, // a stage tile was tapped (title)
+    openStageMenu: bool = false, // the STAGE tile was tapped (title)
+    selectStage: ?u8 = null, // a stage grid tile was tapped (stage select)
+    stageBack: bool = false, // BACK was tapped (stage select)
     startPressed: bool = false, // START was tapped (title)
     pickPause: ?u8 = null, // 0 = CONTINUE, 1 = QUIT (pause menu)
 };
@@ -205,7 +235,9 @@ pub const Tracker = struct {
                 .pause => out.pause = true,
                 .fullscreen => out.fullscreen = true,
                 .difficulty => out.selectDifficulty = hit.index,
+                .stageMenu => out.openStageMenu = true,
                 .stage => out.selectStage = hit.index,
+                .stageBack => out.stageBack = true,
                 .start => out.startPressed = true,
                 .pauseContinue => out.pickPause = 0,
                 .pauseQuit => out.pickPause = 1,
@@ -275,13 +307,42 @@ test "resolve: title tiles pick by index, dead space does nothing" {
     const d1 = resolve(center(difficultyTiles[1]), .title).?;
     try testing.expectEqual(Target.difficulty, d1.target);
     try testing.expectEqual(@as(u8, 1), d1.index);
-    const s4 = resolve(center(stageTiles[4]), .title).?;
-    try testing.expectEqual(Target.stage, s4.target);
-    try testing.expectEqual(@as(u8, 4), s4.index);
+    try testing.expectEqual(Target.stageMenu, (resolve(center(stageMenuButton), .title).?.target));
     try testing.expectEqual(Target.start, (resolve(center(startButton), .title).?.target));
     try testing.expectEqual(Target.fullscreen, (resolve(center(fullscreenButton), .title).?.target));
     // Dead space: no tap-to-start on the title.
     try testing.expect(resolve(.init(400, 230), .title) == null);
+}
+
+test "resolve: stage select grid picks by index, BACK returns" {
+    try testing.expectEqual(levels.LEVEL_COUNT, stageSelectTiles.len);
+    const s4 = resolve(center(stageSelectTiles[4]), .stageSelect).?;
+    try testing.expectEqual(Target.stage, s4.target);
+    try testing.expectEqual(@as(u8, 4), s4.index);
+    const sLast = resolve(center(stageSelectTiles[levels.LEVEL_COUNT - 1]), .stageSelect).?;
+    try testing.expectEqual(Target.stage, sLast.target);
+    try testing.expectEqual(@as(u8, @intCast(levels.LEVEL_COUNT - 1)), sLast.index);
+    try testing.expectEqual(Target.stageBack, (resolve(center(stageSelectBack), .stageSelect).?.target));
+    try testing.expectEqual(Target.fullscreen, (resolve(center(fullscreenButton), .stageSelect).?.target));
+    // Dead space does nothing.
+    try testing.expect(resolve(.init(400, 150), .stageSelect) == null);
+    try testing.expect(resolve(.init(10, 10), .stageSelect) == null);
+}
+
+test "stage select tiles are mobile-friendly and inside the world" {
+    for (stageSelectTiles) |r| {
+        try testing.expect(r.w >= 64 and r.h >= 64); // thumb-sized targets
+        try testing.expect(r.x >= 0 and r.y >= 0);
+        try testing.expect(r.x + r.w <= 800 and r.y + r.h <= 600);
+    }
+    // No two tiles overlap.
+    for (stageSelectTiles, 0..) |a, i| {
+        for (stageSelectTiles[i + 1 ..]) |b| {
+            const separated = a.x + a.w <= b.x or b.x + b.w <= a.x or
+                a.y + a.h <= b.y or b.y + b.h <= a.y;
+            try testing.expect(separated);
+        }
+    }
 }
 
 test "resolve: pause menu buttons, dead space does nothing" {
@@ -364,11 +425,19 @@ test "tracker: press buttons fire once on landing, not while held" {
     try testing.expect(f.pause);
 }
 
-test "tracker: title picks carry the tile index" {
+test "tracker: title and stage-select picks carry their indices" {
     var t = Tracker{};
-    const tp = center(stageTiles[2]);
-    const f = t.update(&.{sample(1, tp.x, tp.y)}, .title, 0);
+    const mp = center(stageMenuButton);
+    var f = t.update(&.{sample(1, mp.x, mp.y)}, .title, 0);
+    try testing.expect(f.openStageMenu);
+    _ = t.update(&.{}, .title, 0.1); // observe the release
+    const tp = center(stageSelectTiles[2]);
+    f = t.update(&.{sample(1, tp.x, tp.y)}, .stageSelect, 0.2);
     try testing.expectEqual(@as(?u8, 2), f.selectStage);
+    _ = t.update(&.{}, .stageSelect, 0.3);
+    const bp = center(stageSelectBack);
+    f = t.update(&.{sample(1, bp.x, bp.y)}, .stageSelect, 0.4);
+    try testing.expect(f.stageBack);
 }
 
 test "tracker: dead-space taps on title and pause do nothing" {
@@ -409,16 +478,16 @@ test "tracker: a reused touch id fires again once the release is observed" {
     // the tracker every frame — otherwise the next tap looks like the same
     // finger still held and never registers.
     var t = Tracker{};
-    const s0 = center(stageTiles[0]);
-    const s1 = center(stageTiles[1]);
-    var f = t.update(&.{sample(7, s0.x, s0.y)}, .title, 0);
+    const s0 = center(stageSelectTiles[0]);
+    const s1 = center(stageSelectTiles[1]);
+    var f = t.update(&.{sample(7, s0.x, s0.y)}, .stageSelect, 0);
     try testing.expectEqual(@as(?u8, 0), f.selectStage);
     // Without the release the reused id is swallowed (the regression).
-    f = t.update(&.{sample(7, s1.x, s1.y)}, .title, 0.1);
+    f = t.update(&.{sample(7, s1.x, s1.y)}, .stageSelect, 0.1);
     try testing.expect(f.selectStage == null);
     // Observe the release, then the same id fires again.
-    f = t.update(&.{}, .title, 0.2);
+    f = t.update(&.{}, .stageSelect, 0.2);
     try testing.expect(f.selectStage == null);
-    f = t.update(&.{sample(7, s1.x, s1.y)}, .title, 0.3);
+    f = t.update(&.{sample(7, s1.x, s1.y)}, .stageSelect, 0.3);
     try testing.expectEqual(@as(?u8, 1), f.selectStage);
 }
